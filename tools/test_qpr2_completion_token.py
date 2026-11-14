@@ -13,6 +13,65 @@ fixture = fixture.replace(
     'assert(!g.active && !g.pending_count && !g.queued_count && !g.readback_failed);',
     'assert(!g.queued_count && !g.readback_failed);', 1)
 fixture = fixture[:fixture.index('int main(int argc,char **argv)')] + r'''
+static int scaled_software_main(unsigned scale){
+ setenv("RECOMP_GPU_RASTER","1",1);setenv("RECOMP_GPU_ASYNC","0",1);
+ setenv("RECOMP_RASTER_THREADS","1",1);
+ setenv("RECOMP_RENDER_SCALE",scale==2?"2":"3",1);
+ native_supported=1;coverage_tier=3;
+ assert(nv_gpu_available() && g.scaled.scale==scale);
+ setup(1);
+ s_gpu.pitch=640*4;s_gpu.clip_w=640;s_gpu.clip_h=480;s_gpu.control0=1u<<12;
+ float *depth=zbuf_current(0);
+ uint8_t *address=ram+0x80050000;
+ uint32_t *frame=(uint32_t*)address;
+ NvGpuState state={0};
+ state.width=640;state.height=480;state.bpp=4;state.pitch=s_gpu.pitch;state.format=s_gpu.format;
+ state.color_mask=s_gpu.color_mask;state.depth_available=state.depth_mask=1;state.control0=s_gpu.control0;
+ NvGpuTri background=triangle(16);NvGpuTextureSource sources[4]={{0}};
+ assert(nv_gpu_draw(&state,&background,1,address,depth,NV_ZBUF_W,sources)==1);
+ gpu_finish();
+ GpuScaledSnapshot *saved=gpu_scaled_find(address);
+ assert(saved && saved->color_valid && saved->depth_valid);
+ unsigned width=640*scale,center=scale/2;
+ size_t neighbor=scale;
+ for(unsigned y=0;y<scale;y++)for(unsigned x=0;x<scale;x++)
+  saved->pixels[y*width+x]=(GpuSurface){0xFFAACC40,0x42c80000};
+ saved->pixels[center*width+center]=(GpuSurface){0xFF1122FF,0x41200000};
+ saved->pixels[neighbor]=(GpuSurface){0xFF345678,0x42c80000};
+ frame[0]=0xFF1122FF;depth[0]=10;
+
+ /* The fixed-function software path blends a particle over the existing
+  * subpixels even though the guest's saturated blue sample is unchanged. */
+ s_gpu.blend_enable=1;s_gpu.blend_sfactor=1;s_gpu.blend_dfactor=1;
+ s_gpu.color_mask=1;
+ float a[2]={0,0},b[2]={1.1f,0},c[2]={0,1.1f};
+ raster_triangle(a,b,c,0x00000040,NULL);
+ assert(frame[0]==0xFF1122FF && !s_scaled_cpu.scale);
+ assert(snapshot_presented_frame(s_gpu.color_offset,s_gpu.pitch,4) && s_completed_scale==scale);
+ assert(s_completed_scaled[0]==0xFFAACC80 && s_completed_scaled[neighbor]==0xFF345678);
+ assert(saved->pixels[0].depth_bits==0x42c80000);
+
+ /* Force the transformed batch through software with color masked off.
+  * A same-value guest depth write must still update covered subpixels. */
+ s_gpu.color_mask=0;
+ Nv2aVshOutput va={0},vb={0},vc={0};
+ va.pos[2]=vb.pos[2]=vc.pos[2]=10;
+ va.pos[3]=vb.pos[3]=vc.pos[3]=1;vb.pos[0]=vc.pos[1]=1.1f;
+ s_xf_batch_active=1;
+ raster_xf_triangle(&va,&vb,&vc);
+ assert(s_xf_job_count==1);
+ /* Reject the GPU submission by sampling the backbuffer itself. */
+ s_gpu.texs[0]=(Texture){.offset=0x80050000,.valid=1,.width=640,.height=480,.pitch=2560,.color=0x12};
+ s_xf_jobs[0].tri.textured=1;
+ xf_flush_jobs();s_xf_batch_active=0;
+ assert(depth[0]==10 && saved->pixels[0].depth_bits==0x41200000 && !s_scaled_cpu.scale);
+ assert(saved->pixels[neighbor].depth_bits==0x42c80000);
+ assert(snapshot_presented_frame(s_gpu.color_offset,s_gpu.pitch,4) && s_completed_scale==scale);
+ assert(s_completed_scaled[0]==0xFFAACC80 && s_completed_scaled[neighbor]==0xFF345678);
+ printf("PASS: %ux software particle blending and depth-only batches preserve scaled presentation\n",scale);
+ return 0;
+}
+
 /* RECOMP_GPU_COMPLETION_ASYNC: a completion-only fence is released once its
  * commands are submitted. Everything that reads GPU results must still see
  * them, in order, and a blocking marker must still bound the run. */
@@ -73,6 +132,7 @@ static int async_main(void){
 int main(void){
  ram=mmap(NULL,0x84000000ull,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS|MAP_NORESERVE,-1,0);
  assert(ram!=MAP_FAILED);g_memory_offset=(ptrdiff_t)ram;
+ if(getenv("FIXTURE_SCALE"))return scaled_software_main((unsigned)atoi(getenv("FIXTURE_SCALE")));
  if(getenv("FIXTURE_ASYNC"))return async_main();
  assert(!getenv("RECOMP_GPU_COMPLETION_ASYNC"));
  setenv("RECOMP_GPU_RASTER","1",1);setenv("RECOMP_GPU_ASYNC","0",1);
@@ -174,3 +234,5 @@ with tempfile.TemporaryDirectory(prefix='qpr2-completion-token-') as folder:
     baseline = {key: value for key, value in os.environ.items() if not key.startswith('RECOMP_')}
     subprocess.run([str(exe)],cwd=temp,check=True,timeout=90,env=baseline)
     subprocess.run([str(exe)],cwd=temp,check=True,timeout=90,env=dict(baseline, FIXTURE_ASYNC='1'))
+    for scale in ('2','3'):
+        subprocess.run([str(exe)],cwd=temp,check=True,timeout=90,env=dict(baseline, FIXTURE_SCALE=scale))

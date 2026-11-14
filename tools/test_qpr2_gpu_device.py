@@ -684,10 +684,40 @@ int main(int argc,char**argv){
   assert(nv_gpu_sync(&count)==1);
   large=nv_gpu_scaled_present((const uint8_t*)frame,frame,s.pitch,4,&scale);
   assert(large && large[(size_t)(16*scale-1)*high_width+16*scale-1]==0xFF113355);
+  size_t unaffected=(size_t)20*scale*high_width+20*scale;
+  GpuScaledSnapshot *saved=gpu_scaled_find(frame);
+  assert(saved);
+  saved->pixels[unaffected].color=0xFF998877; /* A subpixel outside native coverage. */
+  NvGpuState software=s;
+  software.height=200; /* Same backbuffer, narrower clip than the hardware draw. */
+  NvGpuScaledCpuDraw draw=nv_gpu_scaled_cpu_draw(&software,(uint8_t*)frame,z,width,software.height);
+  assert(draw.color==saved->pixels && draw.depth==saved->pixels && draw.scale==scale && !g.resident);
+  draw.color[0].color=0xFF778899; /* Blended subpixel whose native center stayed unchanged. */
+  draw.depth[0].depth_bits=0x3f800000;
+  large=nv_gpu_scaled_present((const uint8_t*)frame,frame,s.pitch,4,&scale);
+  assert(large && large[0]==0xFF778899 && large[unaffected]==0xFF998877);
+  assert(nv_gpu_draw(&s,&t,1,(uint8_t*)frame,z,width,source)==1 && !g.scaled.reused);
+  assert(g.scaled.upload[0].color==0xFF778899 && g.scaled.upload[0].depth_bits==0x3f800000);
+  assert(g.scaled.upload[unaffected].color==0xFF998877 && nv_gpu_sync(&count)==1);
+  assert(nv_gpu_draw(&software,&t,1,(uint8_t*)frame,z,width,source)==1 && g.scaled.active==scale);
+  assert(g.target.height==height && g.queued_state[0].height==height);
+  assert(nv_gpu_clear_color(&software,(uint8_t*)frame,1,1,2,2,0xFFBBCCDD)==1);
+  assert(nv_gpu_sync(&count)==1 && frame[width+1]==0xFFBBCCDD);
+  large=nv_gpu_scaled_present((const uint8_t*)frame,frame,s.pitch,4,&scale);
+  assert(large && large[unaffected]==0xFF998877);
+  software.color_mask=0;
+  draw=nv_gpu_scaled_cpu_draw(&software,(uint8_t*)frame,z,width,software.height);
+  assert(!draw.color && draw.depth);
+  software.color_mask=s.color_mask;
+  software.format=0x121;software.bpp=2;software.depth_mask=0;
+  draw=nv_gpu_scaled_cpu_draw(&software,(uint8_t*)frame,NULL,0,0);
+  assert(!draw.scale && !nv_gpu_scaled_present((const uint8_t*)frame,frame,s.pitch,4,&scale));
+  assert(nv_gpu_draw(&s,&t,1,(uint8_t*)frame,z,width,source)==1 && nv_gpu_sync(&count)==1);
   nv_gpu_scaled_cpu_write(frame,pixels*4);
   assert(!nv_gpu_scaled_present((const uint8_t*)frame,frame,s.pitch,4,&scale));
+  assert(g.scaled.software_batches==2 && g.scaled.native_frames==2 && g.scaled.scaled_frames==5);
   free(frame);free(z);
-  puts("PASS: scaled raster startup, full-resolution handoff, ordered clear, native publication and stale snapshot rejection");
+  puts("PASS: scaled raster startup, clipped views, mixed software/GPU samples, native publication and layout invalidation");
   return 0;
  }
  if(quiet_mode){

@@ -72,6 +72,10 @@ void nv_gpu_capture_present(const uint32_t*p,unsigned w,unsigned h){(void)p;(voi
 const uint32_t *nv_gpu_scaled_present(const uint8_t*p,const uint32_t*n,unsigned pitch,unsigned bpp,unsigned*scale)
 {(void)p;(void)n;(void)pitch;(void)bpp;(void)scale;return NULL;}
 void nv_gpu_scaled_cpu_write(const void*p,size_t n){(void)p;(void)n;}
+NvGpuScaledCpuDraw nv_gpu_scaled_cpu_draw(const NvGpuState*s,const uint8_t*c,float*d,unsigned stride,unsigned rows)
+{(void)s;(void)c;(void)d;(void)stride;(void)rows;return (NvGpuScaledCpuDraw){0};}
+int nv_gpu_sync_report(NvGpuCount *count){(void)count;return 0;}
+int nv_gpu_sync_completion(NvGpuCount *count){(void)count;return 0;}
 int nv_gpu_submit(void){return 1;}
 int nv_gpu_has_pending_work(void){return mock_active;}
 int nv_gpu_guest_read(uint64_t a,uint64_t n){(void)a;(void)n;mock_complete();return 1;}
