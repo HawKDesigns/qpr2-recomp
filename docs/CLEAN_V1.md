@@ -25,9 +25,9 @@ They overlap the FIFO path used by the parity build.
 1. Run `rebuild-and-run.ps1 -Mode Benchmark` with a matching North American
    `game/default.xbe` and its disc files. If this is the first shader-learning
    run, play a 3D menu, preview and race, close the game and run it again.
-2. Confirm the logs show all three shader inputs ready, the reference
-   embedded shader hash, 180 vertex variants, native ROV admission,
-   `ready_mask=7` and nonzero accepted raw GPU geometry.
+2. Confirm the logs show all three shader inputs ready, 180 vertex variants,
+   native ROV admission, `ready_mask=7` and nonzero accepted raw GPU geometry.
+   Record the embedded shader hash and runtime pin from `[SHADER-EMBED]`.
 3. Check native intro and Press Start, name entry, rider and ATV selection,
    preview, automatic countdown, Dunes1 race, results and exit. Check
    terrain, tires, controls and audio during that run.

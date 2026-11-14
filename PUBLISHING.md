@@ -95,10 +95,13 @@ version. The launcher also recognizes the original vertex program output
 after replacing only the ZIP SHA-256 comment with a stable marker; this
 accepts equivalent programs repacked with different ZIP metadata.
 The literal hashes assume the same v126 shapes, fork source and generator
-version. The original v126 embedded shader header has SHA-256
-`0e50cf80daa37174a94dc3c85feec8cf2744b3d3359eed8ab1e54a1b90a35465`.
-The pinned fork now checks embedded shader source content on each build,
-including when ZIP extraction preserves older file timestamps.
+version. The original v126 embedded shader header on Windows had SHA-256
+`0e50cf80daa37174a94dc3c85feec8cf2744b3d3359eed8ab1e54a1b90a35465`. The
+embedded shader includes runtime code, so its hash changes with renderer
+updates even when the three local shader inputs still match. The pinned fork
+checks embedded shader source content on each build, including when ZIP
+extraction preserves older file timestamps. The runner records the current raw
+and line-ending-normalized hashes alongside the runtime pin.
 Run logs and optional captured `.bin` files contain game-derived state; keep them private.
 
 If you already have the three generated shader files in your local v126

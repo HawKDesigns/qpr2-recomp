@@ -102,8 +102,9 @@ The pinned XboxRecomp fork rechecks the embedded shader content and recompiles
 the optional program users when the local headers appear after an earlier
 generic build. Check all three `[SHADER-STATUS]` lines for `ready` on the
 second launch; `shader-status.txt` is included in the results ZIP. After
-building, `[SHADER-EMBED]` verifies the GPU shader against the original v126
-source. The capture fixture and generated shader files stay local.
+building, `[SHADER-EMBED]` records the embedded shader hashes and the runtime
+pin. The normalized hash ignores Windows line endings. The capture fixture
+and generated shader files stay local.
 See [PUBLISHING.md](PUBLISHING.md) for validation and troubleshooting.
 
 ## Run clean v1
