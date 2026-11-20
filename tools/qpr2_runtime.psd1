@@ -86,6 +86,7 @@
         RECOMP_VIRTUAL_PAD = "1"
     }
     Benchmark = @{
+        RECOMP_APU_TRACE = "1"
         RECOMP_FRAME_PROFILE = "1"
         RECOMP_GAME_TIMING = "1"
         RECOMP_GPU_GEOMETRY_PROFILE = "1"
