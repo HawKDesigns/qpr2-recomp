@@ -134,10 +134,14 @@ int main(int argc,char**argv){
  uint32_t expected_report=0;
  for(unsigned on=0;on<2;++on){
   event_reset();s_event_batch_enabled=on;queued_event_draw();nv2a_pb_exec_method(0,0x17C8,0);
-  immediate_draw();event();nv2a_pb_exec_method(0,0x17D0,0x72000);
+  immediate_draw();event();MEM(0x8007200C)=0xFFFFFFFFu;nv2a_pb_exec_method(0,0x17D0,0x72000);
+  /* A report behind a queued event is written once the event is visible
+   * (never before it), here at the end of the slice. */
+  if(on)assert(MEM(0x8007200C)==0xFFFFFFFFu || !s_pending_completion_count);
+  nv2a_pb_exec_fifo_end();
   assert(events==2 && !s_pending_completion_count && MEM(0x8007200C)==0);
   if(!on)expected_report=MEM(0x80072008);else assert(MEM(0x80072008)==expected_report);
-  assert(expected_report>0);nv2a_pb_exec_fifo_end();
+  assert(expected_report>0);
  }
  s_event_batch_enabled=1;
  /* Event-only queues also submit immutable input before yielding GET. */

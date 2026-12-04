@@ -550,8 +550,21 @@ def main() -> int:
         if args.command == "export":
             summary = export(args.run, args.exclude_segment)
             integrity = summary["integrity"]
-            if not integrity["complete"] or any(integrity["dropped"].values()) or any(integrity["sequence_gaps"].values()):
-                print("Frame trace is incomplete or has dropped records.", file=sys.stderr)
+            # Say which: a missing footer alone is what a run stopped at its
+            # timeout leaves (normal for Benchmark); dropped records and
+            # sequence gaps mean events were lost while the game ran.
+            lost = {name: count for name, count in integrity["dropped"].items() if count}
+            gaps = {name: count for name, count in integrity["sequence_gaps"].items() if count}
+            if lost or gaps:
+                print(f"Frame trace lost records while recording: dropped={lost} sequence_gaps={gaps}",
+                      file=sys.stderr)
+            if integrity["trailing_bytes"]:
+                print(f"Frame trace ends in a partial record ({integrity['trailing_bytes']} bytes).",
+                      file=sys.stderr)
+            elif not integrity["complete"]:
+                print("Frame trace has no footer: the game was stopped before it closed the trace "
+                      "(expected when a run reaches its timeout). Recorded flips are still valid.",
+                      file=sys.stderr)
             print(f'Exported {sum(p["flip_count"] for p in summary["phases"].values())} flips from {args.run}')
         else:
             print(json.dumps(compare(args.reference, args.candidate, args.exclude_reference_segment,

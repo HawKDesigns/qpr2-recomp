@@ -144,7 +144,7 @@ with tempfile.TemporaryDirectory(prefix='qpr2-stream-union-') as directory:
  p=Path(directory)
  for name in ['windows.h','d3d11.h','d3d11_3.h','d3dcompiler.h','dxgi.h']:(p/name).write_text('/* strict API */\n')
  (p/'test.c').write_text(api+'ptrdiff_t xbox_GetMemoryOffset(void){return 0;}\n#define calloc union_test_calloc\n#include "'+str(k/'nv2a_gpu_raster.c')+'"\n#undef calloc\n'+fixture+helpers+main)
- subprocess.run(['gcc','-std=gnu11','-O1','-ffp-contract=off','-fsanitize=undefined,float-cast-overflow','-fno-sanitize-recover=all','-Werror=implicit-function-declaration','-Werror=incompatible-pointer-types','-I'+str(p),'-I'+str(r/'tools'),'-I'+str(k),str(p/'test.c'),str(k/'nv2a_vsh_interp.c'),str(k/'nv2a_gpu_tiles.c'),'-pthread','-lm','-o',str(p/'test')],check=True)
+ subprocess.run(['gcc','-std=gnu11','-O1','-ffp-contract=off','-fsanitize=undefined,float-cast-overflow','-fno-sanitize-recover=all','-Werror=implicit-function-declaration','-Werror=incompatible-pointer-types','-I'+str(p),'-I'+str(r/'tools'),'-I'+str(k),'-I'+str(r/'third_party/xboxrecomp/src'),str(p/'test.c'),str(k/'nv2a_vsh_interp.c'),str(k/'nv2a_gpu_tiles.c'),'-pthread','-lm','-o',str(p/'test')],check=True)
  for mode in ['merged','legacy','reject','both','map']:
   print('RUN stream union '+mode,flush=True);cwd=p/mode;cwd.mkdir();subprocess.run([str(p/'test'),mode],cwd=cwd,check=True,timeout=180)
  print('PASS: all 5 immutable stream-union identity/queue/failure modes')
@@ -153,7 +153,7 @@ with tempfile.TemporaryDirectory(prefix='qpr2-stream-union-') as directory:
  pure+=helpers[helpers.index('static unsigned rng='):helpers.index('static void typed_views(')]
  pure+='int main(void){plans();puts("PASS: ASan/UBSan independent stream-plan byte enumeration");}\n'
  (p/'plan.c').write_text(pure)
- subprocess.run(['gcc','-std=c11','-O1','-no-pie','-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(k),str(p/'plan.c'),'-o',str(p/'plan')],check=True)
+ subprocess.run(['gcc','-std=c11','-O1','-no-pie','-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(k),'-I'+str(r/'third_party/xboxrecomp/src'),str(p/'plan.c'),'-o',str(p/'plan')],check=True)
  # LeakSanitizer cannot inspect sibling tasks in this managed environment.
  # This stack-only proof needs ASan bounds checks, not a process leak scan.
  env=dict(os.environ);env['ASAN_OPTIONS']='detect_leaks=0'

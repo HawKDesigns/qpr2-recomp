@@ -18,6 +18,10 @@
     Echo the launcher log to the console.
 .PARAMETER NoSkip
     Ignore the "skip launcher" setting for this run.
+.PARAMETER PrintGameEnv
+    Print the game settings the launcher would export (JSON, one line) and
+    exit without starting the UI. rebuild-and-run.ps1 uses it so a run
+    started from PowerShell gets the same settings as one started here.
 #>
 [CmdletBinding()]
 param(
@@ -25,7 +29,8 @@ param(
     [int]$Port = 0,
     [switch]$NoBrowser,
     [switch]$Console,
-    [switch]$NoSkip
+    [switch]$NoSkip,
+    [switch]$PrintGameEnv
 )
 
 $ErrorActionPreference = 'Stop'
@@ -223,6 +228,12 @@ function Get-GameEnv($s) {
         $env2['QPR2_FULLSCREEN'] = '1'
     }
     return $env2
+}
+
+if ($PrintGameEnv) {
+    $gameEnv = Get-GameEnv (Get-Settings)
+    Write-Output ($gameEnv | ConvertTo-Json -Compress)
+    exit 0
 }
 
 # ---------------------------------------------------------------- persistent launcher state

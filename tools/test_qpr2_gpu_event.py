@@ -6,6 +6,14 @@ root=Path(__file__).resolve().parents[1]
 bridge=(root/'third_party/xboxrecomp/src/kernel/kernel_bridge.c').read_text()
 mem=(root/'third_party/xboxrecomp/src/kernel/xbox_memory_layout.c').read_text()
 def between(s,a,b):return s[s.index(a):s.index(b,s.index(a))]
+def generated_function(name,end):
+ # The lifter's file split moves functions between recomp_NNNN.c files;
+ # find the one that defines the function instead of naming a file.
+ head='void '+name+'(void)\n{'
+ for f in sorted((root/'src/recomp/gen').glob('recomp_*.c')):
+  text=f.read_text()
+  if head in text:return between(text,head,end)
+ raise ValueError('generated function not found: '+name)
 shadow=between(bridge,'#define KE_SHADOW_SIZE','/* Insert a mapping')
 lookup=between(bridge,'static HANDLE ke_shadow_lookup(uint32_t guest_va)\n{','/* Remove a mapping') if '/* Remove a mapping' in bridge else ''
 if not lookup:
@@ -35,6 +43,9 @@ int xbox_Nv2aWaitFenceChange(uint32_t,uint32_t,unsigned);
 #include <sched.h>
 #include <time.h>
 #include <errno.h>
+/* The spliced fence wait publishes to the stall watchdog; without
+ * NV2A_STALL_WATCH those hooks are empty inlines. */
+#include "kernel/nv2a_stall_watch.h"
 typedef int32_t LONG;typedef unsigned char BOOLEAN;typedef void *HANDLE;
 typedef uint32_t DWORD;
 typedef union {int64_t QuadPart;} LARGE_INTEGER;
@@ -107,12 +118,16 @@ uint32_t xbox_ContiguousAllocatedBytes(void) {return 0;}
 uint32_t g_xbox_image_lo,g_xbox_image_hi;
 void xbox_FramebufferWindowSet(uint32_t a,uint32_t b) {(void)a;(void)b;}
 void xbox_FramebufferWindowStart(void) {}
-void xbox_FramebufferWindowPresentPixels(const uint32_t *p,uint32_t w,uint32_t h) {(void)p;(void)w;(void)h;}
+void xbox_FramebufferWindowPresentPixels(const uint32_t *p,uint32_t w,uint32_t h,uint32_t id) {(void)p;(void)w;(void)h;(void)id;}
+void xbox_FramebufferWindowPresentShared(const uint32_t*p,uint32_t w,uint32_t h,uint32_t id){(void)id;(void)p;(void)w;(void)h;}
+int xbox_FramebufferWindowGpuFrames(void){return 0;}
+int xbox_FramebufferWindowGpuFramesFailed(void){return 0;}
+void xbox_FramebufferWindowPresentGpu(void*h,uint32_t w,uint32_t hh,uint32_t id){(void)h;(void)w;(void)hh;(void)id;}
 void xbox_FramebufferWindowFrameStats(uint32_t n) {(void)n;}
 void xbox_Nv2aFrameCounterFlip(void) {}
+int xbox_Nv2aFramePace(unsigned per_tick) {(void)per_tick;return 0;}
 '''
-guest_body=between((root/'src/recomp/gen/recomp_0033.c').read_text(),
-    'void sub_00196CF0(void)\n{','/**\n * sub_00196E20')
+guest_body=generated_function('sub_00196CF0','/**\n * sub_00196E20')
 fence_wrapper=between((root/'src/recomp_manual.c').read_text(),
     'int recomp_nv2a_fence_wait(uint32_t device,uint32_t requested)\n{','/* Raw mesh getter')
 fence_wrapper=fence_wrapper.replace('int recomp_nv2a_fence_wait(', 'static int production_fence_wait(')

@@ -1,8 +1,8 @@
 """Read/expand checked-in shader inputs, including large MSVC-safe byte arrays."""
 from pathlib import Path
 import ast,re
-SHADERS=[('nv2a_gpu_raster.hlsl','nv_gpu_shader_source'),('nv2a_gpu_rov.hlsl','nv_gpu_rov_source'),('nv2a_gpu_report_reset.hlsl','nv_gpu_report_reset_source'),('nv2a_gpu_coverage.hlsl','nv_gpu_coverage_source'),('nv2a_gpu_clear.hlsl','nv_gpu_clear_source'),('nv2a_gpu_geometry.hlsl','nv_gpu_geometry_source'),('nv2a_gpu_texcopy.hlsl','nv_gpu_texcopy_source')]
-INCLUDES=['nv2a_gpu_types.h','nv2a_gpu_pixel.inc','nv2a_gpu_literal.inc','nv2a_gpu_compact.inc','nv2a_gpu_shade.inc','nv2a_gpu_source.inc','nv2a_gpu_raw_types.h','nv2a_gpu_vsh.inc','nv2a_gpu_prepare.inc']
+SHADERS=[('nv2a_gpu_raster.hlsl','nv_gpu_shader_source'),('nv2a_gpu_rov.hlsl','nv_gpu_rov_source'),('nv2a_gpu_report_reset.hlsl','nv_gpu_report_reset_source'),('nv2a_gpu_coverage.hlsl','nv_gpu_coverage_source'),('nv2a_gpu_clear.hlsl','nv_gpu_clear_source'),('nv2a_gpu_geometry.hlsl','nv_gpu_geometry_source'),('nv2a_gpu_texcopy.hlsl','nv_gpu_texcopy_source'),('nv2a_gpu_rt.hlsl','nv_gpu_rt_source')]
+INCLUDES=['nv2a_gpu_types.h','nv2a_gpu_pixel.inc','nv2a_gpu_literal.inc','nv2a_gpu_compact.inc','nv2a_gpu_shade.inc','nv2a_gpu_source.inc','nv2a_gpu_raw_types.h','nv2a_gpu_vsh.inc','nv2a_gpu_prepare.inc','nv2a_gpu_rt.inc']
 def expand_shader(root, name):
     root = Path(root)
     source = (root / name).read_text()

@@ -6,7 +6,15 @@ param(
     [int]$TimeoutSeconds = 0,
     [switch]$BuildOnly,
     [switch]$NoFrameTrace,
-    [switch]$SampleGuestPc
+    [switch]$SampleGuestPc,
+    # Phase 0 experiment X2: force one removal set of tools/qpr2_x2_sets.psd1
+    # off for this run ("All" is sets A-D together).
+    [ValidateSet("None", "All", "A", "B", "C", "D", "E", "F")]
+    [string]$X2Off = "None",
+    # Run without the launcher's saved settings (render scale, aspect,
+    # audio, pad ...). By default a run started from PowerShell uses them,
+    # as one started from the launcher does.
+    [switch]$NoLauncherSettings
 )
 
 $ErrorActionPreference = "Stop"
@@ -18,6 +26,13 @@ $trackGuestPc = $Mode -eq "Debug" -or $SampleGuestPc
 $buildVariant = if ($trackGuestPc) { "build-clean-v1-debug" } else { "build-clean-v1" }
 $buildDir = Join-Path $root $buildVariant
 $runtimeSettings = Import-PowerShellDataFile (Join-Path $root "tools/qpr2_runtime.psd1")
+$x2Sets = Import-PowerShellDataFile (Join-Path $root "tools/qpr2_x2_sets.psd1")
+$x2Variables = @()
+if ($X2Off -ne "None") {
+    $x2Names = if ($x2Sets.Groups.ContainsKey($X2Off)) { $x2Sets.Groups[$X2Off] } else { @($X2Off) }
+    foreach ($setName in $x2Names) { $x2Variables += $x2Sets.Sets[$setName] }
+    $x2Variables = @($x2Variables | Sort-Object -Unique)
+}
 
 function Invoke-Qpr2Command {
     param([string]$Command, [string[]]$Arguments, [string]$LogFile)
@@ -228,7 +243,7 @@ function Get-Qpr2RuntimeSource([string]$PinnedRevision, [bool]$TitleIsArchive) {
         -not (Select-String -LiteralPath $frameTraceHeader -Quiet -SimpleMatch 'XBOX_TRACE_DEPTH_DRAIN') -or
         -not (Test-Path -LiteralPath $profileHeader -PathType Leaf) -or
         -not (Select-String -LiteralPath $profileHeader -Quiet -SimpleMatch 'NV_FRAME_COMPLETION_REUSED') -or
-        -not (Select-String -LiteralPath $rendererHeader -Quiet -Pattern '^#define QPR2_RENDERER_REVISION 1706u$') -or
+        -not (Select-String -LiteralPath $rendererHeader -Quiet -Pattern '^#define QPR2_RENDERER_REVISION 1709u$') -or
         -not (Select-String -LiteralPath $lifter -Quiet -SimpleMatch '--runtime-instruction-hooks')) {
         throw "The XboxRecomp source in $runtimePath is incompatible. Use the QPR2 runtime archive for $PinnedRevision."
     }
@@ -304,6 +319,12 @@ function Invoke-Qpr2BuildAndRun {
         if ($exitCode -ne 0) { throw "Lift exited $exitCode. See $liftLog." }
         Set-Content $liftStamp $liftKey
     }
+    # The audio DSP program, recompiled from the newest captured DSP state
+    # (none yet: the GP stays a pass-through). A failure here only costs the
+    # recompiled GP, so it does not stop the build.
+    $dspLog = Join-Path $runLogDir "dsp-lift.log"
+    $exitCode = Invoke-Qpr2Python -Arguments @("tools/qpr2_dsp_programs.py") -LogFile $dspLog
+    if ($exitCode -ne 0) { Write-Warning "DSP lift exited $exitCode. See $dspLog." }
     if ($Mode -eq "Debug") {
         $debugLog = Join-Path $runLogDir "debug-metadata.log"
         $symbols = Join-Path $runLogDir "guest-symbols.json"
@@ -365,6 +386,14 @@ function Invoke-Qpr2BuildAndRun {
         Write-Host "[SHADER-BUILD] Compiling native vertex variants from game/ATV.zip"
         $nativeExit = Invoke-Qpr2Python -Arguments @("tools/compile_qpr2_vertex_programs.py", "game/ATV.zip")
         if ($nativeExit -ne 0) { throw "Native vertex generation failed: $nativeExit" }
+    }
+    # What the vertex programs compute (normals, light constants, generated
+    # texture coordinates), for the lighting work. Into the run's logs only;
+    # never fatal.
+    if (Test-Path $nativeHeader -PathType Leaf) {
+        New-Item -ItemType Directory -Force $runLogDir | Out-Null
+        $lightingExit = Invoke-Qpr2Python -Arguments @("tools/report_qpr2_vertex_lighting.py", $nativeHeader, "--output", (Join-Path $runLogDir "vsh-lighting.txt"))
+        if ($lightingExit -ne 0) { Write-Warning "Vertex lighting report exited $lightingExit; continuing." }
     }
     # Generate the reviewed materials when absent. Preserve existing local variants
     # for diagnosis instead of silently replacing a user's custom files.
@@ -464,12 +493,45 @@ function Invoke-Qpr2BuildAndRun {
     if ($Mode -ne "Play") { $settings += $runtimeSettings.Benchmark }
     if ($Mode -eq "Debug") { $settings += $runtimeSettings.Debug }
     $settings["RECOMP_GPU_CAPTURE"] = Join-Path $runLogDir "gpu-capture.bin"
+    # The audio DSP program the title loads, for the DSP recompiler (kept with
+    # the run's logs; it is the title's code and never goes into the repo).
+    $settings["RECOMP_APU_DSP_CAPTURE"] = Join-Path $runLogDir "dsp-capture"
     if ($Mode -ne "Play" -and -not $NoFrameTrace) {
         $settings["QPR2_FRAME_TRACE_PATH"] = Join-Path $runLogDir "frame-trace.bin"
     } else {
         $settings["QPR2_FRAME_TRACE_PATH"] = $null
     }
     if ($timeout -gt 0) { $settings["RECOMP_WATCHDOG_SECS"] = [string]$timeout }
+    # The launcher's saved settings (launcher/launcher.settings.json), as the
+    # launcher itself exports them: only values the player changed, over the
+    # profile. A value already in the environment (the launcher started this
+    # run, or the caller set it) still wins below.
+    $launcherApplied = @()
+    if (-not $NoLauncherSettings) {
+        $launcherScript = Join-Path $root "launcher\Launcher.ps1"
+        $launcherSaved = Join-Path $root "launcher\launcher.settings.json"
+        if ((Test-Path -LiteralPath $launcherScript) -and (Test-Path -LiteralPath $launcherSaved)) {
+            $psExe = (Get-Process -Id $PID).Path
+            $json = & $psExe -NoProfile -ExecutionPolicy Bypass -File $launcherScript -Root $root -PrintGameEnv 2>$null |
+                Select-Object -Last 1
+            if ($LASTEXITCODE -eq 0 -and $json) {
+                $launcherEnv = $json | ConvertFrom-Json
+                foreach ($property in $launcherEnv.PSObject.Properties) {
+                    $settings[$property.Name] = [string]$property.Value
+                    $launcherApplied += $property.Name
+                }
+                Write-Host "Launcher settings: $($launcherApplied.Count) applied ($($launcherApplied -join ', '))"
+            } else {
+                Write-Warning "Launcher settings could not be read; running with the profile only."
+            }
+        }
+    }
+    $manifest["launcher_settings"] = $launcherApplied
+    # X2: a removal set is forced off, over the profile and over any value
+    # already in the environment, so the pair differs in exactly that set.
+    foreach ($name in $x2Variables) { $settings[$name] = "0" }
+    $manifest["x2_off"] = $X2Off
+    $manifest["x2_variables"] = $x2Variables
 
     $previous = @{}
     $effective = [ordered]@{}
@@ -480,7 +542,8 @@ function Invoke-Qpr2BuildAndRun {
     try {
         foreach ($name in ($settings.Keys | Sort-Object)) {
             $previous[$name] = [Environment]::GetEnvironmentVariable($name)
-            if ($null -eq $previous[$name] -or $name -in "RECOMP_GPU_CAPTURE", "QPR2_FRAME_TRACE_PATH") {
+            if ($null -eq $previous[$name] -or $name -in "RECOMP_GPU_CAPTURE", "QPR2_FRAME_TRACE_PATH" -or
+                $name -in $x2Variables) {
                 [Environment]::SetEnvironmentVariable($name, $settings[$name])
             }
         }

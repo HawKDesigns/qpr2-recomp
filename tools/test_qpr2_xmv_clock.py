@@ -8,7 +8,7 @@ base=root/'tools/test_qpr2_display_event.py';text=base.read_text();ns={'__file__
 exec(compile(text[:text.index("fixture=r'''")],str(base),'exec'),ns)
 gpu=ns['gpu'];main=(root/'src/main.c').read_text()
 registration=gpu.between(main, '    /* QPR2\'s XMV player reads', '    g_esp = XBOX_STACK_TOP;')
-reader=gpu.between((root/'src/recomp/gen/recomp_0033.c').read_text(),'void sub_001963B0(void)\n{','/**\n * sub_001963F0')
+reader=gpu.generated_function('sub_001963B0','/**\n * sub_001963F0')
 fixture=r'''
 static uint32_t retail_counter(void){
  g_esp=0x180000;MEM32(g_esp)=0x12345;MEM32(g_esp+4)=0x190000;

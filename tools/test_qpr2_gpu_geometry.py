@@ -8,7 +8,7 @@ root=Path(__file__).resolve().parents[1];k=root/'third_party/xboxrecomp/src/kern
 base=root/'tools/test_qpr2_gpu_device.py';ns={'__file__':str(base)}
 s=base.read_text();exec(compile(s[:s.index('with tempfile.TemporaryDirectory(')],str(base),'exec'),ns)
 api=ns['api'];fixture=ns['fixture'][:ns['fixture'].index('int main(int argc,char**argv)')]
-api=api.replace('static ID3D11ComputeShader shader;', 'static ID3D11ComputeShader shader,geometry_transform,geometry_prepare;\nstatic int geometry_fail_compile,geometry_fail_create,geometry_bad_vertex,geometry_bad_prepare,geometry_fail_map;\nstatic unsigned geometry_dispatches;')
+api=api.replace('static ID3D11ComputeShader shader;', 'static ID3D11ComputeShader shader,geometry_transform,geometry_prepare;\nstatic int geometry_fail_compile,geometry_fail_create,geometry_bad_vertex,geometry_bad_prepare,geometry_fail_map,broken_depth_proof;\nstatic unsigned geometry_dispatches;')
 api=api.replace('assert(n>20000 ||', 'assert(!strcmp(a,"qpr2_gpu_geometry") || n>20000 ||')
 api=api.replace('if(failed_compile ||', 'if((geometry_fail_compile && !strcmp(a,"qpr2_gpu_geometry")) || failed_compile ||')
 api=api.replace('if(simple_macro && !strcmp(e,"ps_5_0")){',r'''if(!strcmp(a,"qpr2_gpu_geometry")){
@@ -41,6 +41,8 @@ fixture=fixture.replace('if(bound_compute==&clear_shader){',r'''
 main=r'''
 int main(int argc,char**argv){
  const char*mode=argc>1?argv[1]:"native";
+ setvbuf(stdout,NULL,_IONBF,0);
+ broken_depth_proof=!strcmp(mode,"broken-depth-proof");if(broken_depth_proof)mode="native";
  geometry_fail_compile=!strcmp(mode,"compile");geometry_fail_create=!strcmp(mode,"create");geometry_bad_vertex=!strcmp(mode,"vertex");geometry_bad_prepare=!strcmp(mode,"prepare");geometry_fail_map=!strcmp(mode,"map");
  setenv("RECOMP_GPU_RASTER","1",1);setenv("RECOMP_GPU_ASYNC","0",1);setenv("RECOMP_GPU_GEOMETRY",!strcmp(mode,"disabled")?"0":"1",1);
  setenv("RECOMP_GPU_DIAGNOSTIC_COUNTERS","1",1);target_create_fail_bytes=!strcmp(mode,"atlas")?NV_RAW_ATLAS_LIMIT:0;native_supported=strcmp(mode,"compute")!=0;coverage_tier=strcmp(mode,"coverage")?3:0;
@@ -60,6 +62,18 @@ int main(int argc,char**argv){
  NvGpuState state={0};state.width=state.height=32;state.pitch=128;state.bpp=4;state.format=0x128;state.color_mask=0x01010101;
  state.depth_available=state.depth_test=state.depth_mask=1;state.depth_func=0x203;state.blend_enable=1;state.blend_sfactor=0x302;state.blend_dfactor=0x303;state.blend_equation=0x8006;
  NvGpuTextureSource textures[4]={0};NvGpuCount count;
+ if(broken_depth_proof){
+  /* A depth plane modelled too far in, as a proof that disagrees with the
+   * title's programs would be: the startup property check catches it, and
+   * an untrusted program is neither rejected nor accepted by bounds. */
+  assert(raw.property.enabled && raw.property.failures && raw.property.untrusted && raw.bounds_untrusted[0]);
+  for(unsigned v=0;v<4;v++){vertices[v][0]=4+v*6;vertices[v][1]=4+v*5;vertices[v][2]=20;vertices[v][3]=1;}
+  input.program_id=0;input.position_kind=nv2a_vsh_known_position_kind(0);
+  uint64_t clipped=raw.gpu_clipped;assert(nv_gpu_draw_raw(&state,&input,(uint8_t*)color,depth,32,textures)==1 && raw.gpu_clipped==clipped+1);
+  unsigned arm;assert(nv_gpu_raw_last_bounds(&arm,NULL)==0 && arm==RAW_ARM_NONE);
+  printf("PASS: a mis-modelled depth plane is caught by the startup property check (failures=%u untrusted_programs=%u); untrusted programs are clipped, never rejected\n",raw.property.failures,raw.property.untrusted);
+  return 0;
+ }
  for(unsigned i=0;i<1024;i++){color[i]=expected[i]=0xFF123456;depth[i]=expected_depth[i]=100;}
  uint64_t reads=g.readbacks;unsigned dispatches=geometry_dispatches;
  const unsigned prims[]={5,6,7,8,9,10};
@@ -129,7 +143,12 @@ int main(int argc,char**argv){
  assert(nv_gpu_draw_raw(&state,&input,(uint8_t*)color,depth,32,textures)==0);input.stream[0].bytes=saved_bytes;
  /* Bounds and controls: uncertain/partial goes to CPU, whole outside rejects
   * only when requested; changed bytes and indices create new cache entries. */
- vertices[0][0]=-10;assert(nv_gpu_draw_raw(&state,&input,(uint8_t*)color,depth,32,textures)==0);
+ /* Inside the guard band: drawn on the GPU with clamped bounds. Past it:
+  * clipped on the GPU, or with RECOMP_GPU_RAW_CLIP=0 left to the CPU. */
+ vertices[0][0]=-10;assert(nv_gpu_draw_raw(&state,&input,(uint8_t*)color,depth,32,textures)==1);
+ vertices[0][0]=-4000;raw_gpu_clip=0;assert(nv_gpu_draw_raw(&state,&input,(uint8_t*)color,depth,32,textures)==0);
+ raw_gpu_clip=1;uint64_t clipped=raw.gpu_clipped;assert(nv_gpu_draw_raw(&state,&input,(uint8_t*)color,depth,32,textures)==1 && raw.gpu_clipped==clipped+1);
+ assert(nv_gpu_sync(&count)==1);
  for(unsigned v=0;v<4;v++)vertices[v][0]=-50-(float)v;
  assert(nv_gpu_draw_raw(&state,&input,(uint8_t*)color,depth,32,textures)==2);
  input.bounds_reject_enabled=0;assert(nv_gpu_draw_raw(&state,&input,(uint8_t*)color,depth,32,textures)==0);
@@ -137,69 +156,79 @@ int main(int argc,char**argv){
  input.program_id=999;assert(nv_gpu_draw_raw(&state,&input,(uint8_t*)color,depth,32,textures)==0);input.program_id=0;
  s_capture=(FILE*)1;assert(!nv_gpu_geometry_available());s_capture=NULL;
 
- /* Conservative interval bounds checked against actual scalar vertex output
-  * over all 180 programs; random affine matrices, W ranges and viewports. */
- uint32_t random=0x12345678;unsigned kinds[256];
+ /* The bounds proofs against each program's own scalar output, judged by
+  * the executor's exact outcodes (nv_draw_outcode, the CPU path's test):
+  * a rejection needs every vertex outside one plane, an acceptance every
+  * vertex in front of the eye, inside the depth range and the scissor (the
+  * guard band when guarded). Depth clipping and scissor origins are on:
+  * the former trials checked x/y/w with depth clipping off, so a depth-plane
+  * disagreement -- the demo-mode missing polygons -- could not show. */
+ uint32_t random=0x12345678;unsigned kinds[256],programs=0,depth_rejects=0,xy_rejects=0,accepted=0;
  for(unsigned id=0;id<raw.program_count;id++){
   unsigned n;const uint32_t(*prog)[4]=nv2a_vsh_known_program(id,&n);
   for(unsigned j=0;j<n;j++)nv2a_vsh_set_instruction(j,prog[j]);nv2a_vsh_set_start_slot(0);
   Nv2aVshSnapshot snap;assert(nv2a_vsh_snapshot(&snap));kinds[id]=snap.position_kind;
+  assert(kinds[id]==nv2a_vsh_known_position_kind(id));programs+=kinds[id]==1 || kinds[id]==2;
  }
- for(unsigned trial=0;trial<1800;trial++){
+ assert(programs==raw.program_count);
+ /* The directional-light lookup the sun probe uses: the constant dotted
+  * with the normal input v1 (the synthetic VS0002 lights with c100). */
+ for(unsigned id=0;id<raw.program_count;id++){
+  unsigned n;const uint32_t(*prog)[4]=nv2a_vsh_known_program(id,&n);int lit=0;
+  for(unsigned j=0;j<n;j++)lit|=((prog[j][1]>>21)&15)==5 && ((prog[j][1]>>9)&15)==1;
+  assert(nv2a_vsh_known_light_constant(id)==(lit?100u:0u));
+ }
+ for(unsigned pass=0;pass<2;pass++)for(unsigned trial=0;trial<1800;trial++){
   unsigned id=trial%raw.program_count;input.program_id=id;input.position_kind=kinds[id];
-  for(unsigned v=0;v<4;v++)for(unsigned j=0;j<4;j++){
-   random=random*1664525u+1013904223u;vertices[v][j]=((int)(random%2001)-1000)/50.0f;
+  input.params.left=trial%7;input.params.top=trial%5;input.params.right=32+trial%3;input.params.bottom=32;
+  input.zclip=trial%4!=3;input.zmin=(trial%3)?0.0f:50.0f;input.zmax=(trial%2)?16777215.0f:400.0f;
+  for(unsigned row=0;row<4;row++)for(unsigned j=0;j<4;j++)constants[96+row][j]=0;
+  if(!pass){
+   /* Independent random positions and matrices. */
+   for(unsigned v=0;v<4;v++)for(unsigned j=0;j<4;j++){
+    random=random*1664525u+1013904223u;vertices[v][j]=((int)(random%2001)-1000)/50.0f;
+   }
+   for(unsigned row=0;row<4;row++)for(unsigned j=0;j<4;j++){
+    random=random*1664525u+1013904223u;constants[96+row][j]=((int)(random%2001)-1000)/1000.0f;
+   }
+   constants[58][0]=constants[58][1]=1;constants[59][0]=constants[59][1]=16;
+  }else{
+   /* Correlated vertices stress the point proof: independent extrema cross
+    * the viewport even though the actual positions often do not. */
+   for(unsigned v=0;v<4;v++){
+    random=random*1664525u+1013904223u;float t=((int)(random%601)-300)/25.0f;
+    random=random*1664525u+1013904223u;float delta=((int)(random%101)-50)/15.0f;
+    random=random*1664525u+1013904223u;float depth=((int)(random%401)-100)/10.0f;
+    vertices[v][0]=t;vertices[v][1]=t+delta;vertices[v][2]=depth;vertices[v][3]=1;
+   }
+   constants[96][0]=1;constants[96][1]=-1;constants[96][3]=16;constants[97][0]=0.5f;constants[97][3]=16;
+   constants[98][2]=1;constants[99][3]=1;constants[58][0]=constants[58][1]=1;constants[59][0]=constants[59][1]=0;
   }
-  for(unsigned row=0;row<4;row++)for(unsigned j=0;j<4;j++){
-   random=random*1664525u+1013904223u;constants[96+row][j]=((int)(random%2001)-1000)/1000.0f;
-  }
-  constants[58][0]=constants[58][1]=1;constants[59][0]=constants[59][1]=16;
-  NvRawMesh*m=gpu_raw_mesh(&input);assert(m);int bounds=gpu_raw_bounds(m,&input);
+  random=random*1664525u+1013904223u;constants[58][2]=(float)(random%2001)/4.0f;
+  random=random*1664525u+1013904223u;constants[59][2]=(float)((int)(random%2001)-1000);
+  NvRawMesh*m=gpu_raw_mesh(&input);assert(m);int bounds=gpu_raw_bounds(m,&input);unsigned arm=raw_bounds_arm;
   NvRawDraw draw={0};draw.p=input.params;draw.p.program=raw.offsets[id];unsigned n;nv2a_vsh_known_program(id,&n);draw.p.count=n;memcpy(draw.constants,constants,sizeof constants);
   raw.ref_draws=&draw;raw.ref_bytes=m->bytes;raw.ref_attrs=m->attrs;raw.ref_words=raw.words;
-  unsigned outside=31;
+  NvDrawFrustum frustum={input.params.left,input.params.right,input.params.top,input.params.bottom,input.zmin,input.zmax,1e-3f,(int)input.zclip};
+  unsigned outside=NV_FRUSTUM_PLANES;
   for(unsigned v=0;v<4;v++){
-   Nv2aVshOutput out=nv_raw_vertex(0,v);unsigned code=0;
-   if(out.pos[0]<0)code|=1;if(out.pos[0]>32)code|=2;if(out.pos[1]<0)code|=4;if(out.pos[1]>32)code|=8;if(out.pos[3]<=0)code|=16;
-   outside&=code;
-   if(bounds==1)assert(!code && isfinite(out.pos[0]) && isfinite(out.pos[1]) && isfinite(out.pos[3]));
+   Nv2aVshOutput out=nv_raw_vertex(0,v);outside&=nv_draw_outcode(&frustum,&out);
+   if(bounds==1)assert(raw_property_vertex_ok(&out,&input,arm,raw.guard_band));
   }
-  if(bounds<0)assert(outside);
+  if(bounds<0){assert(outside);if(arm==RAW_ARM_BOX_Z || arm==RAW_ARM_POINT_Z)++depth_rejects;else ++xy_rejects;}
+  accepted+=bounds>0;
  }
- puts("PASS: 1800 interval-bounds property trials across all 180 known program forms; no falsely rejected visible boxes or accepted boundary boxes");
+ assert(depth_rejects && xy_rejects && accepted);
+ printf("PASS: 3600 independent and correlated bounds trials across all %u known program forms, depth clipping and scissor origins on, by exact outcodes; rejected depth=%u x/y/w=%u, accepted=%u\n",raw.program_count,depth_rejects,xy_rejects,accepted);
+ input.params.left=input.params.top=0;input.params.right=input.params.bottom=32;input.zclip=0;input.zmin=input.zmax=0;
 
- /* Correlated vertices stress the faster point proof: independent extrema
-  * cross the viewport even though the actual positions often do not. */
- for(unsigned trial=0;trial<1800;trial++){
-  unsigned id=trial%raw.program_count;input.program_id=id;input.position_kind=kinds[id];
-  for(unsigned v=0;v<4;v++){
-   random=random*1664525u+1013904223u;
-   float t=((int)(random%601)-300)/25.0f;
-   random=random*1664525u+1013904223u;
-   float delta=((int)(random%101)-50)/15.0f;
-   vertices[v][0]=t;vertices[v][1]=t+delta;vertices[v][2]=10;vertices[v][3]=1;
-  }
-  for(unsigned row=0;row<4;row++)for(unsigned j=0;j<4;j++)constants[96+row][j]=0;
-  constants[96][0]=1;constants[96][1]=-1;constants[96][3]=16;
-  constants[97][0]=0.5f;constants[97][3]=16;
-  constants[98][2]=1;constants[99][3]=1;
-  constants[58][0]=constants[58][1]=constants[58][2]=1;
-  constants[59][0]=constants[59][1]=0;
-  NvRawMesh*m=gpu_raw_mesh(&input);assert(m);int bounds=gpu_raw_bounds(m,&input);
-  NvRawDraw draw={0};draw.p=input.params;draw.p.program=raw.offsets[id];unsigned n;
-  nv2a_vsh_known_program(id,&n);draw.p.count=n;memcpy(draw.constants,constants,sizeof constants);
-  raw.ref_draws=&draw;raw.ref_bytes=m->bytes;raw.ref_attrs=m->attrs;raw.ref_words=raw.words;
-  unsigned outside=31;
-  for(unsigned v=0;v<4;v++){
-   Nv2aVshOutput out=nv_raw_vertex(0,v);unsigned code=0;
-   if(out.pos[0]<0)code|=1;if(out.pos[0]>32)code|=2;
-   if(out.pos[1]<0)code|=4;if(out.pos[1]>32)code|=8;
-   if(out.pos[3]<=0)code|=16;outside&=code;
-   if(bounds==1)assert(!code && isfinite(out.pos[0]) && isfinite(out.pos[1]) && isfinite(out.pos[3]));
-  }
-  if(bounds<0)assert(outside);
- }
- puts("PASS: 1800 correlated-vertex proofs across all 180 program forms preserve inside and outside decisions");
+ /* The same property, as the runtime runs it at startup on the title's own
+  * programs: no failures, and every kind of rejection exercised. */
+ setenv("RECOMP_GPU_BOUNDS_PROPERTY","256",1);gpu_raw_bounds_property();unsetenv("RECOMP_GPU_BOUNDS_PROPERTY");
+ const unsigned*arms=raw.property.arms;
+ assert(raw.property.programs==raw.program_count && !raw.property.failures && !raw.property.untrusted);
+ assert(arms[RAW_ARM_BOX_W] && arms[RAW_ARM_BOX_XY] && arms[RAW_ARM_BOX_Z]+arms[RAW_ARM_POINT_Z] && arms[RAW_ARM_BOX_INSIDE]+arms[RAW_ARM_POINT_INSIDE]);
+ puts("PASS: startup bounds property check passes every known program and exercises w, x/y and depth rejections and inside acceptances");
 
  for(unsigned i=0;i<NV_RAW_MESHES;i++)gpu_raw_mesh_release(&raw.mesh[i]);
  assert(!raw.entries && !raw.resident_entries && raw.free_slot_count==NV_RAW_MESHES && !raw.lru_head && !raw.lru_tail);
@@ -218,10 +247,24 @@ int main(int argc,char**argv){
 if __name__=='__main__':
  with tempfile.TemporaryDirectory(prefix='qpr2-gpu-geometry-') as d:
   p=Path(d);(p/'logs').mkdir()
+  import qpr2_synthetic_vsh;qpr2_synthetic_vsh.write_header(p)  # known programs without game files
   for name in ['windows.h','d3d11.h','d3d11_3.h','d3dcompiler.h','dxgi.h']:(p/name).write_text('/* API above */\n')
-  (p/'fixture.c').write_text(api+'ptrdiff_t xbox_GetMemoryOffset(void){return 0;}\n#include "'+str(k/'nv2a_gpu_raster.c')+'"\n'+fixture+main)
-  subprocess.run(['gcc','-std=gnu11','-O1','-ffp-contract=off','-Werror=implicit-function-declaration','-Werror=incompatible-pointer-types','-fsanitize=undefined,float-cast-overflow','-fno-sanitize-recover=all','-I'+str(p),'-I'+str(root/'tools'),'-I'+str(k),str(p/'fixture.c'),str(k/'nv2a_vsh_interp.c'),str(k/'nv2a_gpu_tiles.c'),'-pthread','-lm','-o',str(p/'fixture')],check=True)
-  for mode in (sys.argv[1:] or ['native','compile','create','vertex','prepare','map','compute','coverage','disabled','atlas']):
+  modes=sys.argv[1:] or ['native','compile','create','vertex','prepare','map','compute','coverage','disabled','atlas','broken-depth-proof']
+  def build(exe,raster):
+   (p/(exe+'.c')).write_text(api+'ptrdiff_t xbox_GetMemoryOffset(void){return 0;}\n#include "'+str(raster)+'"\n'+fixture+main)
+   subprocess.run(['gcc','-std=gnu11','-O1','-ffp-contract=off','-Werror=implicit-function-declaration','-Werror=incompatible-pointer-types','-fsanitize=undefined,float-cast-overflow','-fno-sanitize-recover=all','-I'+str(p),'-I'+str(root/'tools'),'-I'+str(k),'-I'+str(root/'third_party/xboxrecomp/src'),str(p/(exe+'.c')),str(k/'nv2a_vsh_interp.c'),str(k/'nv2a_gpu_tiles.c'),'-pthread','-lm','-o',str(p/exe)],check=True)
+  build('fixture',k/'nv2a_gpu_raster.c')
+  if 'broken-depth-proof' in modes:
+   # A depth plane modelled 1e6 units too far in: the box proof rejects
+   # draws whose actual depth is inside the range, as the demo-mode bug did.
+   broken=p/'broken';broken.mkdir()
+   (broken/'nv2a_gpu_raster.c').write_text((k/'nv2a_gpu_raster.c').read_text())
+   impl=(k/'nv2a_gpu_geometry_impl.inc').read_text()
+   bad='if(in->zclip && (screen[2].hi<(double)in->zmin-1 ||'
+   assert impl.count(bad)==1
+   (broken/'nv2a_gpu_geometry_impl.inc').write_text(impl.replace(bad,'if(in->zclip && (screen[2].hi<(double)in->zmin+1e6 ||'))
+   build('fixture-broken',broken/'nv2a_gpu_raster.c')
+  for mode in modes:
    print('RUN geometry '+mode,flush=True)
    for f in (p/'shader-cache').glob('*'):f.unlink()
-   subprocess.run([str(p/'fixture'),mode],cwd=p,timeout=120,check=True)
+   subprocess.run([str(p/('fixture-broken' if mode=='broken-depth-proof' else 'fixture')),mode],cwd=p,timeout=300,check=True)

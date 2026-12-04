@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory(prefix='qpr2-texture-lookup-') as folder:
     exe = p / 'fixture'
     subprocess.run(['gcc', '-std=gnu11', '-O2', '-Werror=implicit-function-declaration',
                     '-Werror=incompatible-pointer-types', '-I' + str(p), '-I' + str(root / 'tools'),
-                    '-I' + str(kernel), str(test), str(kernel / 'nv2a_vsh_interp.c'),
+                    '-I' + str(kernel), '-I' + str(kernel.parent), str(test), str(kernel / 'nv2a_vsh_interp.c'),
                     str(kernel / 'nv2a_gpu_tiles.c'), '-pthread', '-lm', '-o', str(exe)], check=True)
     for name, args in [('off', ['off']), ('on', [])]:
         cwd = p / name

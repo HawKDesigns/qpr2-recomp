@@ -10,13 +10,13 @@ cmake=os.environ.get('CMAKE',shutil.which('cmake'))
 assert cmake,'Set CMAKE to the CMake executable for this regression.'
 text=(root/'CMakeLists.txt').read_text()
 snippet=text[text.index('# Re-embed shader sources'):text.index('add_subdirectory(')]
-inputs=['nv2a_gpu_raster.hlsl','nv2a_gpu_rov.hlsl','nv2a_gpu_report_reset.hlsl','nv2a_gpu_coverage.hlsl','nv2a_gpu_clear.hlsl','nv2a_gpu_types.h','nv2a_gpu_pixel.inc','nv2a_gpu_literal.inc','nv2a_gpu_compact.inc','nv2a_gpu_shade.inc','nv2a_gpu_source.inc','nv2a_gpu_geometry.hlsl','nv2a_gpu_texcopy.hlsl','nv2a_gpu_raw_types.h','nv2a_gpu_vsh.inc','nv2a_gpu_prepare.inc']
+inputs=['nv2a_gpu_raster.hlsl','nv2a_gpu_rov.hlsl','nv2a_gpu_report_reset.hlsl','nv2a_gpu_coverage.hlsl','nv2a_gpu_clear.hlsl','nv2a_gpu_types.h','nv2a_gpu_pixel.inc','nv2a_gpu_literal.inc','nv2a_gpu_compact.inc','nv2a_gpu_shade.inc','nv2a_gpu_source.inc','nv2a_gpu_geometry.hlsl','nv2a_gpu_texcopy.hlsl','nv2a_gpu_raw_types.h','nv2a_gpu_vsh.inc','nv2a_gpu_prepare.inc','nv2a_gpu_rt.hlsl','nv2a_gpu_rt.inc']
 with tempfile.TemporaryDirectory(prefix='qpr2-shader-build-') as directory:
  p=Path(directory);k=p/'third_party/xboxrecomp/src/kernel';k.mkdir(parents=True)
  (p/'tools').mkdir()
  shutil.copy2(root/'tools/embed_qpr2_gpu_shader.cmake',p/'tools')
  for name in inputs:shutil.copy2(root/'third_party/xboxrecomp/src/kernel'/name,k/name)
- symbols=['nv_gpu_shader_source','nv_gpu_rov_source','nv_gpu_report_reset_source','nv_gpu_coverage_source','nv_gpu_clear_source','nv_gpu_geometry_source','nv_gpu_texcopy_source']
+ symbols=['nv_gpu_shader_source','nv_gpu_rov_source','nv_gpu_report_reset_source','nv_gpu_coverage_source','nv_gpu_clear_source','nv_gpu_geometry_source','nv_gpu_texcopy_source','nv_gpu_rt_source']
  code='#include <stdio.h>\n#include <stdint.h>\n#include "nv2a_gpu_shader.h"\nint main(void){uint64_t h=14695981039346656037ull;\n'
  for symbol in symbols:code+='for(unsigned i=0;i<sizeof('+symbol+')-1;i++){h^=(unsigned char)'+symbol+'[i];h*=1099511628211ull;}\n'
  code+='printf("%llx\\n",(unsigned long long)h);return 0;}\n'

@@ -1,3 +1,8 @@
+/* POSIX: the fault handler reads REG_RIP/REG_ERR from ucontext_t, which
+ * glibc declares only with _GNU_SOURCE, set before any system header. */
+#if !defined(_WIN32) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 extern void qpr2_mesh_args_dump(void);
 #include "qpr2_ui_trace.h"
 #include "qpr2_log_buffer.h"
@@ -49,6 +54,14 @@ extern int recomp_dispatch_init(void);
  * enabled; every access must therefore be routed through this model. */
 typedef struct MCPXAPUState MCPXAPUState;
 extern MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr);
+extern void mcpx_apu_dsp_set_window(void *mcpx_aperture, uint8_t *(*phys)(uint64_t));
+/* The recompiled audio DSP programs (src/generated/qpr2_dsp_programs.c, or
+ * none: src/qpr2_dsp_none.c). */
+struct McpxDspProgram;
+extern const struct McpxDspProgram *qpr2_dsp_programs_get(unsigned *count);
+extern void mcpx_dsp_register_programs(const struct McpxDspProgram *programs, unsigned count);
+extern uint8_t *mcpx_apu_phys(uint64_t addr);
+extern void *xbox_McpxAperture(void);
 extern void mcpx_apu_shutdown(MCPXAPUState *state);
 extern MCPXAPUState *g_apu_state;
 #if defined(_WIN32)
@@ -239,12 +252,25 @@ static void qpr2_posix_fault_handler(int sig, siginfo_t *info, void *ucv)
     uintptr_t fault = (uintptr_t)info->si_addr;
     struct sigaction dfl;
 
+    unsigned long long host_pc = 0;
+    const char *operation = "access";
+
     if (xbox_PosixMmioFault(ucv, fault))
         return;
 
-    fprintf(stderr, "[CRASH] %s at fault=0x%llX\n",
-            sig == SIGBUS ? "bus error" : "access violation",
-            (unsigned long long)fault);
+#if defined(__x86_64__) && defined(__linux__)
+    {
+        const ucontext_t *uc = (const ucontext_t *)ucv;
+        host_pc = (unsigned long long)uc->uc_mcontext.gregs[REG_RIP];
+        /* Page-fault error code: bit 1 set for a write. */
+        operation = (uc->uc_mcontext.gregs[REG_ERR] & 2) ? "write" : "read";
+    }
+#endif
+    /* Same first line as the Windows handler, which is what
+     * tools/qpr2_debug_metadata.py failure looks for. */
+    fprintf(stderr, "[CRASH] access violation: %s at host=0x%llX fault=0x%llX%s\n",
+            operation, host_pc, (unsigned long long)fault,
+            sig == SIGBUS ? " (SIGBUS)" : "");
     qpr2_report_guest_registers();
     if (g_xbox_mem_offset)
         fprintf(stderr, "  possible guest VA: %08X\n",
@@ -329,6 +355,12 @@ static int qpr2_guest_main(void)
     if (getenv("RECOMP_AC97_READY")) {
         g_apu_state =
             mcpx_apu_init_standalone((uint8_t *)xbox_GetMemoryBase());
+        mcpx_apu_dsp_set_window(xbox_McpxAperture(), mcpx_apu_phys);
+        {
+            unsigned dsp_programs = 0;
+            const struct McpxDspProgram *programs = qpr2_dsp_programs_get(&dsp_programs);
+            mcpx_dsp_register_programs(programs, dsp_programs);
+        }
         fprintf(stderr, "[BOOT] emulated APU %s\n",
                 g_apu_state ? "up" : "FAILED to initialise");
         if (!g_apu_state) {

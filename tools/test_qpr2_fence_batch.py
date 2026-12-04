@@ -52,8 +52,13 @@ uint32_t xbox_ContiguousAllocatedBytes(void){return XBOX_CONTIG_SIZE;}
 void xbox_FramebufferWindowSet(uint32_t a,uint32_t b){(void)a;(void)b;}
 void xbox_FramebufferWindowStart(void){}
 void xbox_FramebufferWindowPresentPixels(const uint32_t*p,uint32_t w,uint32_t h,uint32_t id){(void)id;(void)p;(void)w;(void)h;}
+void xbox_FramebufferWindowPresentShared(const uint32_t*p,uint32_t w,uint32_t h,uint32_t id){(void)id;(void)p;(void)w;(void)h;}
+int xbox_FramebufferWindowGpuFrames(void){return 0;}
+int xbox_FramebufferWindowGpuFramesFailed(void){return 0;}
+void xbox_FramebufferWindowPresentGpu(void*h,uint32_t w,uint32_t hh,uint32_t id){(void)h;(void)w;(void)hh;(void)id;}
 void xbox_FramebufferWindowFrameStats(uint32_t n){(void)n;}
 void xbox_Nv2aFrameCounterFlip(void){}
+int xbox_Nv2aFramePace(unsigned per_tick) {(void)per_tick;return 0;}
 static int fence_readable(uint32_t a,uint32_t n){return a>=0x10000 && ((uint64_t)a+n<=0x4000000ull || (a>=0x80000000 && (uint64_t)a+n<=0x84000000ull));}
 static unsigned events;
 static void check_event_order(void);
@@ -73,6 +78,9 @@ wait_body=between(bridge,'int xbox_KeWaitGuestFence(', '/* ═══════
 wait_shim=r'''
 #include <errno.h>
 #include <sched.h>
+/* The spliced wait publishes to the stall watchdog; without NV2A_STALL_WATCH
+ * those hooks are empty inlines. */
+#include "nv2a_stall_watch.h"
 static LONG InterlockedIncrement(volatile LONG*p){return __atomic_add_fetch(p,1,__ATOMIC_SEQ_CST);}
 #define BRIDGE_MEM32(a) MEM(a)
 static int bridge_va_mapped(uint32_t a,uint32_t n){return fence_readable(a,n);}
@@ -137,6 +145,7 @@ static void setup(int batch){
  s_gpu.color_mask=0x01010101;s_gpu.xf_mode=2;s_gpu.prim=NV_PRIM_TRIANGLES;
  s_gpu.depth_test=s_gpu.depth_mask=1;s_gpu.depth_func=0x203;s_gpu.zeta_offset=0x123;
  float *depth=zbuf_current(1);assert(depth);for(unsigned i=0;i<NV_ZBUF_W*NV_ZBUF_H;i++)depth[i]=50;
+ for(unsigned z=0;z<4;z++)if(s_zbufs[z].z==depth)s_zbufs[z].dirty_rows=NV_ZBUF_H; /* written past any surface */
  s_gpu.semaphore_context=8;s_gpu.semaphore_offset=0;s_gpu.zpass_enable=1;
  s_gpu.attr[0].offset=0x100000;s_gpu.attr[0].type=2;s_gpu.attr[0].size=4;s_gpu.attr[0].stride=16;
  float positions[3][4]={{0,0,20,1},{16,0,20,1},{0,16,20,1}};memcpy(ram+0x100000,positions,sizeof positions);

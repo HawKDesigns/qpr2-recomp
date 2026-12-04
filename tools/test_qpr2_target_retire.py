@@ -98,7 +98,10 @@ int main(int argc,char **argv){
  for(unsigned alias=0;alias<2;alias++){
   reset_queue();reset_map_counts();tint(0x41800000);draw_target(0);draw_target(1);tint(0x42000000);for(unsigned v=0;v<3;v++)queue_tri.v[v].pos[2]=5;draw_target(0);
   nv2a_pb_exec_guest_access((uint64_t)colors_at(0)+(alias?0x70000000ull:0),4);
-  assert(!g.active && !g.pending_count && MEM(colors_at(0))==0x42000000 && !retired_surface_maps && nv_gpu_sync(&count)==1);
+  /* Only the queued versions overlapping the read publish; the unrelated
+   * target stays queued until the sync. */
+  assert(!g.active && g.pending_count<=1 && MEM(colors_at(0))==0x42000000 && !retired_surface_maps && nv_gpu_sync(&count)==1);
+  assert(!g.pending_count && MEM(colors_at(1))==0x41800000);
  }
  puts("PASS: actual CPU reads and tiled-alias barriers observe the latest active target after superseded pixels are retired");
  /* Existing report reset must keep its pre-reset count discard, including

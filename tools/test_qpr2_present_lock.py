@@ -25,17 +25,26 @@ static void AcquireSRWLockExclusive(SRWLOCK *p) {assert(!pthread_rwlock_wrlock(p
 static void ReleaseSRWLockShared(SRWLOCK *p) {assert(!pthread_rwlock_unlock(p));}
 static void ReleaseSRWLockExclusive(SRWLOCK *p) {assert(!pthread_rwlock_unlock(p));}
 ptrdiff_t xbox_GetMemoryOffset(void);
+static int gpu_present_active(void){return 0;}
 '''
 fixture='''
 ptrdiff_t xbox_GetMemoryOffset(void) {return 0;}
 static volatile LONG done;
 static pthread_barrier_t first_frame;
+static uint32_t *shared[2];
 static void *produce(void *unused) {
- (void)unused;uint32_t *p=malloc(640*480*4*9);assert(p);
+ (void)unused;uint32_t *p=malloc(640*480*4*16);assert(p);
+ shared[0]=malloc(640*480*4*16);shared[1]=malloc(640*480*4*16);assert(shared[0] && shared[1]);
  for(uint32_t frame=1;frame<=300;frame++) {
-  unsigned scale=(frame%3)+1;
+  unsigned scale=(frame%4)+1;
   for(unsigned i=0;i<640*480*scale*scale;i++)p[i]=frame;
-  xbox_FramebufferWindowPresentPixels(p,640*scale,480*scale,frame);
+  if(frame%2)xbox_FramebufferWindowPresentPixels(p,640*scale,480*scale,frame);
+  else {
+   /* Lent in place: the renderer alternates two buffers. */
+   uint32_t *lent=shared[(frame/2)&1];
+   for(unsigned i=0;i<640*480*scale*scale;i++)lent[i]=frame;
+   xbox_FramebufferWindowPresentShared(lent,640*scale,480*scale,frame);
+  }
   if(frame==1)pthread_barrier_wait(&first_frame);
  }
  InterlockedExchange(&done,1);free(p);return NULL;
@@ -47,13 +56,13 @@ int main(void) {
  pthread_barrier_wait(&first_frame);
  do {
   assert(fb_copy_presented_frame(&copy,&capacity,&scale,&frame_id));
-  assert(scale==(frame_id%3)+1);
+  assert(scale==(frame_id%4)+1);
   for(unsigned i=0;i<640*480*scale*scale;i++)assert(copy[i]==frame_id);
   ++reads;
  } while(!InterlockedCompareExchange(&done,1,1));
  assert(!pthread_join(thread,NULL));assert(!pthread_barrier_destroy(&first_frame));
  assert(fb_copy_presented_frame(&copy,&capacity,&scale,&frame_id));
- assert(frame_id==300 && scale==1);
+ assert(frame_id==300 && scale==1);  /* 300: lent, scale 1 */
  for(int i=0;i<640*480;i++)assert(copy[i]==300);
  assert(reads);free(copy);free(s_present[0]);free(s_present[1]);
  puts("PASS: actual window handoff/read helpers under concurrent rapid flips; no mixed frames, final frame published");

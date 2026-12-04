@@ -42,6 +42,45 @@ KNOWN_FUNCTION_SPLITS = {
         0x000AB410,
     ),
 }
+# Code addresses the retail image stores in data tables but discovery never
+# treated as entry points. Each is reached only through a table, by an
+# indirect jump or call that RECOMP_ITAIL/RECOMP_ICALL resolves through the
+# dispatch table, so without an entry the transfer is logged as unresolved and
+# skipped: the code never runs, esp is adjusted and eax is zeroed.
+#
+# Source: the relocation table of the disc's pre-release ATV.exe (linked
+# 2002-12-18), carried onto this XBE with `python -m qpr2_research relocs` and
+# kept only where the retail dword at the mapped site equals the translated
+# target (40,761 of 40,911 relocations verify). These 26 are every verified
+# data-referenced target in .text that is not a function start, and each lies
+# on an instruction boundary of the existing disassembly. Library sections are
+# excluded: their data-referenced "targets" in D3D, D3DX and XGRPH are strings
+# and constant tables stored in code sections.
+#
+# An entry is installed as an extra function from the address to the end of
+# the range that contains it (or to the next function start in a gap). The
+# containing function is left unchanged; the lifter already emits overlapping
+# aliases this way and turns a run-off-the-end into a tail call.
+KNOWN_TABLE_ENTRIES = {
+    "5e9788296601bae4401e31ae1f5e25a8a732cb0bd0588576182d3aa69f859383": (
+        # SEH scope tables in .rdata: __except filter and handler bodies that
+        # _except_handler3 calls through the scope table.
+        0x000CC58C, 0x000CC786,
+        0x0012C767, 0x0012C7C4, 0x0012CD02, 0x0012D98D, 0x0012FDDD,
+        0x00130ED4, 0x0013116F, 0x00131F09, 0x00132B89, 0x00132C42,
+        0x00132CE8, 0x00132DFC, 0x00136570,
+        # The C runtime's x87 special-operand table at 0x001CF744, entered by
+        # `jmp dword ptr [ebx]` at 0x0012E9F5 when a transcendental function
+        # sees a zero, infinity, NaN or denormal operand.
+        0x0012E3A9, 0x0012E3E2, 0x0012E404, 0x0012E411, 0x0012E431,
+        0x0012E71D, 0x0012E84D, 0x0012EA00, 0x0012EA08, 0x0012EA16,
+        0x0012EAAA,
+        # Branch targets the entries above jump back to. They lie before the
+        # entry that uses them, so without their own entries the lifter emits
+        # unresolved stubs for them.
+        0x0012E420, 0x0012E800, 0x0012EAC4,
+    ),
+}
 KNOWN_FUNCTION_RANGES = {
     # D3D's device-method dispatch table at guest VA 0x001A2A48 contains
     # these entry points. Generic discovery sees their machine code in the
@@ -95,13 +134,13 @@ KNOWN_FUNCTION_RANGES = {
     ),
 }
 KNOWN_RUNTIME_PATCHES = {
-    # QPR2's linked DirectSound writes command 3 to the GP DSP doorbell and
-    # waits for the DSP to clear it at 0x0014124A. XboxRecomp's GP/EP DSPs are
-    # deliberately passthrough stubs, so no DSP56300 program consumes the
-    # command and the title otherwise spins forever after loading ATV.BAD.
-    # Completing the doorbell immediately is the stub's honest success path:
-    # it does not synthesize audio results or alter the command block. Keep
-    # this address-specific edit locked to the verified retail XBE hash.
+    # QPR2's linked DirectSound writes command 3 (install the crosstalk
+    # module) to the GP DSP doorbell and waits for the DSP to clear it at
+    # 0x0014124A. The runtime's recompiled GP takes the command itself; the
+    # edit hands the doorbell to mcpx_apu_dsp_doorbell, which waits for that
+    # (bounded) and completes it only when no GP runs, so the title never
+    # spins forever after loading ATV.BAD. Keep this address-specific edit
+    # locked to the verified retail XBE hash.
     "5e9788296601bae4401e31ae1f5e25a8a732cb0bd0588576182d3aa69f859383": (
         0x0014124A,
         # XPP brackets one MCPX status read with CLI/STI. Guest interrupts are
@@ -285,6 +324,79 @@ def apply_known_function_splits(functions_path: Path, xbe_sha256: str) -> int:
     return changed
 
 
+def apply_known_table_entries(functions_path: Path, xbe_sha256: str) -> int:
+    """Install verified table-only entry points as overlapping functions."""
+    entries = KNOWN_TABLE_ENTRIES.get(xbe_sha256, ())
+    if not entries:
+        return 0
+
+    functions = json.loads(functions_path.read_text(encoding="utf-8"))
+    starts = sorted(parse_int(item["start"]) for item in functions)
+    existing = set(starts)
+    added = 0
+    for address in entries:
+        if address in existing:
+            continue
+        owner = min(
+            (item for item in functions
+             if parse_int(item["start"]) < address < parse_int(item["end"])),
+            key=lambda item: parse_int(item["end"]) - parse_int(item["start"]),
+            default=None,
+        )
+        if owner is not None:
+            end, section = parse_int(owner["end"]), owner["section"]
+        else:
+            later = [start for start in starts if start > address]
+            if not later:
+                raise PipelineError(f"table entry 0x{address:08X} has no following function")
+            end = later[0]
+            previous = max((item for item in functions if parse_int(item["start"]) < address),
+                           key=lambda item: parse_int(item["start"]))
+            section = previous["section"]
+        functions.append({
+            "start": f"0x{address:08X}",
+            "end": f"0x{end:08X}",
+            "size": end - address,
+            "name": f"sub_{address:08X}",
+            "section": section,
+            "confidence": 1.0,
+            "detection_method": "verified_table_entry",
+            "external_entry": True,
+            "has_prologue": False,
+            "called_by": [],
+        })
+        existing.add(address)
+        added += 1
+
+    if added:
+        functions.sort(key=lambda item: parse_int(item["start"]))
+        functions_path.write_text(json.dumps(functions, indent=2) + "\n", encoding="utf-8")
+        print(f"Applied {added} verified table entry point(s)")
+    return added
+
+
+def check_table_entries_dispatched(generated_dir: Path, xbe_sha256: str) -> None:
+    """Every verified table entry must be reachable through the dispatch table."""
+    entries = KNOWN_TABLE_ENTRIES.get(xbe_sha256, ())
+    if not entries:
+        return
+    dispatch = (generated_dir / "recomp_dispatch.c").read_text(encoding="utf-8")
+    present = {int(value, 16) for value in re.findall(r"\{ 0x([0-9A-Fa-f]{8})u,", dispatch)}
+    missing = [address for address in entries if address not in present]
+    if missing:
+        raise PipelineError("verified table entries missing from the dispatch table: "
+                            + ", ".join(f"0x{address:08X}" for address in missing))
+    print(f"Verified {len(entries)} table entry point(s) in the dispatch table")
+    # The verified build lifts with no unresolved stubs. A stub here means an
+    # entry point is missing and the code behind it would be skipped at run time.
+    stubs = generated_dir / "recomp_stubs_unresolved.c"
+    if stubs.exists():
+        unresolved = re.findall(r"RECOMP_STUB_HIT\(0x([0-9A-Fa-f]{8})u\)", stubs.read_text(encoding="utf-8"))
+        if unresolved:
+            raise PipelineError("the verified build lifted with unresolved stubs: "
+                                + ", ".join(f"0x{value.upper()}" for value in unresolved))
+
+
 def apply_known_function_ranges(functions_path: Path, xbe_sha256: str) -> int:
     """Install verified functions omitted as discovery gaps.
 
@@ -438,11 +550,11 @@ def apply_known_runtime_patches(generated_dir: Path, xbe_sha256: str) -> int:
         path = candidates[0]
         source = path.read_text(encoding="utf-8")
         injected = (
-            "    /* XboxRecomp's GP DSP is a passthrough stub. The hardware "
-            "clears\n"
-            "     * this command doorbell after consuming it; complete it "
-            "immediately. */\n"
-            "    MEM32(ebx) = 0;\n\n"
+            "    /* The GP clears this command doorbell when it takes the\n"
+            "     * command: the runtime's recompiled GP does, and completes it\n"
+            "     * itself when no GP runs. */\n"
+            "    { extern void mcpx_apu_dsp_doorbell(volatile uint32_t *slot);\n"
+            "      mcpx_apu_dsp_doorbell((volatile uint32_t *)XBOX_PTR(ebx)); }\n\n"
         )
         if injected in source:
             continue
@@ -749,6 +861,7 @@ def lift(toolkit: Path, xbe: Path, allow_unknown: bool, split: int) -> None:
     digest = sha256_file(xbe)
     apply_known_function_splits(disasm / "functions.json", digest)
     apply_known_function_ranges(disasm / "functions.json", digest)
+    apply_known_table_entries(disasm / "functions.json", digest)
     run_module(
         toolkit,
         "tools.abi_analysis",
@@ -761,6 +874,12 @@ def lift(toolkit: Path, xbe: Path, allow_unknown: bool, split: int) -> None:
         abi,
         "-v",
     )
+    # The lifter writes only the files a run needs. A chunk or stub file left
+    # by an earlier lift would still be compiled (CMake globs gen/*.c) and
+    # clash with, or shadow, the fresh output, so clear its previous output.
+    if GENERATED_C.is_dir():
+        for stale in GENERATED_C.glob("recomp_*.c"):
+            stale.unlink()
     manual_manifest = recomp / "manual-functions.json"
     write_manual_entry_points(GENERATED_C, manual_manifest, digest)
     run_module(
@@ -790,6 +909,7 @@ def lift(toolkit: Path, xbe: Path, allow_unknown: bool, split: int) -> None:
     )
     apply_known_runtime_patches(GENERATED_C, digest)
     apply_known_generated_bridges(GENERATED_C, digest)
+    check_table_entries_dispatched(GENERATED_C, digest)
     generated = len(list(GENERATED_C.glob("*.c")))
     print(f"Lift complete: {generated} C files in {GENERATED_C.relative_to(PROJECT_ROOT)}")
 

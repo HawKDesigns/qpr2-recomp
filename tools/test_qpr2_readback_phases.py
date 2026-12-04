@@ -62,6 +62,6 @@ with tempfile.TemporaryDirectory(prefix='qpr2-readback-phases-') as folder:
     for name in ['windows.h','d3d11.h','d3d11_3.h','d3dcompiler.h','dxgi.h']:(p/name).write_text('/* strict API above */\n')
     (p/'test.c').write_text(api+shim+'\n#include "'+str(k/'nv2a_gpu_raster.c')+'"\n'+fixture+main)
     subprocess.run(['gcc','-std=gnu11','-O1','-ffp-contract=off','-fsanitize=undefined,float-cast-overflow','-fno-sanitize-recover=all',
-        '-Werror=implicit-function-declaration','-Werror=incompatible-pointer-types','-I'+str(p),'-I'+str(root/'tools'),'-I'+str(k),
+        '-Werror=implicit-function-declaration','-Werror=incompatible-pointer-types','-I'+str(p),'-I'+str(root/'tools'),'-I'+str(k),'-I'+str(root/'third_party/xboxrecomp/src'),
         str(p/'test.c'),str(k/'nv2a_vsh_interp.c'),str(k/'nv2a_gpu_tiles.c'),'-pthread','-lm','-o',str(p/'test')],check=True)
     for mode in ['native','scalar','queued','compute']:subprocess.run([str(p/'test'),mode],check=True,cwd=p,timeout=120)

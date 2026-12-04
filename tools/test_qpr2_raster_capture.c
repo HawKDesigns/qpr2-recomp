@@ -30,6 +30,10 @@ static Nv2aVshOutput point(float x,float y) {
  p.d0[0]=p.d0[3]=1;return p;
 }
 void xbox_FramebufferWindowPresentPixels(const uint32_t *p,uint32_t w,uint32_t h,uint32_t id) {(void)id;(void)p;(void)w;(void)h;}
+void xbox_FramebufferWindowPresentShared(const uint32_t*p,uint32_t w,uint32_t h,uint32_t id){(void)id;(void)p;(void)w;(void)h;}
+int xbox_FramebufferWindowGpuFrames(void){return 0;}
+int xbox_FramebufferWindowGpuFramesFailed(void){return 0;}
+void xbox_FramebufferWindowPresentGpu(void*h,uint32_t w,uint32_t hh,uint32_t id){(void)h;(void)w;(void)hh;(void)id;}
 int main(void) {
  const float a[2]={0,0},b[2]={8,0},c[2]={8,8},d[2]={0,8};
  for(int reverse=0;reverse<2;reverse++) {
@@ -66,7 +70,7 @@ int main(void) {
  raster_batch();assert(s_gpu.tris_drawn==2 && s_gpu.tris_culled==0 && s_gpu.pixels==64);
  /* Exact finished-frame snapshot stays immutable when the guest target changes. */
  memset(ram+0x3000,0,640*480*4);((uint32_t*)(ram+0x3000))[0]=0xFF123456;
- s_gpu.flips=7;assert(snapshot_presented_frame(0x3000,2560,4));
+ s_gpu.flips=7;assert(snapshot_presented_frame(0x3000,2560,4,1));
  memset(ram+0x3000,0,640*480*4);assert(s_completed_frame[0]==0xFF123456);
  setenv("RECOMP_FB_DUMP","/tmp/qpr2-v37-capture-",1);dump_surface_bmp();
  FILE *f=fopen("/tmp/qpr2-v37-capture-00000.bmp","rb");assert(f);

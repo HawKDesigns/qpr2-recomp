@@ -19,6 +19,10 @@ uint32_t xbox_ContiguousAllocatedBytes(void){return 0;}
 void xbox_FramebufferWindowSet(uint32_t a,uint32_t b){(void)a;(void)b;}
 void xbox_FramebufferWindowStart(void){}
 void xbox_FramebufferWindowPresentPixels(const uint32_t*p,uint32_t w,uint32_t h,uint32_t id){(void)id;(void)p;(void)w;(void)h;}
+void xbox_FramebufferWindowPresentShared(const uint32_t*p,uint32_t w,uint32_t h,uint32_t id){(void)id;(void)p;(void)w;(void)h;}
+int xbox_FramebufferWindowGpuFrames(void){return 0;}
+int xbox_FramebufferWindowGpuFramesFailed(void){return 0;}
+void xbox_FramebufferWindowPresentGpu(void*h,uint32_t w,uint32_t hh,uint32_t id){(void)h;(void)w;(void)hh;(void)id;}
 int nv2a_vsh_cacheable(void){return 1;}
 uint32_t nv2a_vsh_input_mask(void){return 0xffffu;}
 void nv2a_vsh_report(void){}

@@ -130,7 +130,7 @@ with tempfile.TemporaryDirectory(prefix="qpr2-empty-stats-") as folder:
     subprocess.run(["gcc","-std=gnu11","-O1","-Werror=implicit-function-declaration",
         "-Werror=incompatible-pointer-types","-fsanitize=undefined,float-cast-overflow",
         "-fno-sanitize-recover=all","-I"+str(p),"-I"+str(root/"tools"),
-        "-I"+str(root/"third_party/xboxrecomp/src/kernel"),str(p/"test.c"),
+        "-I"+str(root/"third_party/xboxrecomp/src/kernel"),"-I"+str(root/"third_party/xboxrecomp/src"),str(p/"test.c"),
         str(root/"third_party/xboxrecomp/src/kernel/nv2a_vsh_interp.c"),str(root/"third_party/xboxrecomp/src/kernel/nv2a_gpu_tiles.c"),"-lm","-pthread","-o",str(p/"test")],check=True)
     for mode in ("quiet","disabled","diagnostic","compute","capture","stats-map-fail","pixel-map-fail","pending"):
         subprocess.run([str(p/"test"),mode],cwd=p,check=True,timeout=180)

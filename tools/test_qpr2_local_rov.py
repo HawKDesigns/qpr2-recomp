@@ -34,12 +34,13 @@ int main(int argc,char**argv){
 '''
 with tempfile.TemporaryDirectory(prefix='qpr2-local-rov-') as d:
  p=Path(d);(p/'logs').mkdir()
+ import qpr2_synthetic_vsh;qpr2_synthetic_vsh.write_header(p)  # known programs without game files
  for name in ['windows.h','d3d11.h','d3d11_3.h','d3dcompiler.h','dxgi.h']:(p/name).write_text('/* API shim */\n')
  (p/'fixture.c').write_text(api+t.queries+'ptrdiff_t xbox_GetMemoryOffset(void){return 0;}\n#include "'+
                             str(k/'nv2a_gpu_raster.c')+'"\n'+t.geo.fixture+scene+main)
  subprocess.run(['gcc','-std=gnu11','-O1','-ffp-contract=off','-Werror=implicit-function-declaration',
                  '-Werror=incompatible-pointer-types','-fsanitize=undefined,float-cast-overflow',
-                 '-fno-sanitize-recover=all','-I'+str(p),'-I'+str(root/'tools'),'-I'+str(k),
+                 '-fno-sanitize-recover=all','-I'+str(p),'-I'+str(root/'tools'),'-I'+str(k),'-I'+str(root/'third_party/xboxrecomp/src'),
                  str(p/'fixture.c'),str(k/'nv2a_vsh_interp.c'),str(k/'nv2a_gpu_tiles.c'),
                  '-pthread','-lm','-o',str(p/'fixture')],check=True)
  for arg in ([],['fallback']):

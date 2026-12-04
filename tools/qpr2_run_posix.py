@@ -133,25 +133,48 @@ def write_manifest(path: Path, manifest: dict) -> None:
     path.write_text(json.dumps(manifest, indent=4) + "\n", encoding="utf-8")
 
 
-def run_game(exe: Path, cwd: Path, env: dict, run_dir: Path, timeout: int) -> tuple[str, int | None]:
-    """Start the game in its own process group; on timeout stop the whole group."""
-    with (run_dir / "run.stdout.log").open("wb") as out, (run_dir / "run.stderr.log").open("wb") as err:
-        process = subprocess.Popen([str(exe)], cwd=cwd, env=env, stdout=out, stderr=err,
-                                   start_new_session=True)
+class Interrupted(Exception):
+    """Ctrl+C or SIGTERM reached the launcher while the game was running."""
+
+
+def stop_group(process: subprocess.Popen) -> None:
+    for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
-            code = process.wait(timeout=timeout or None)
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            return
+        try:
+            process.wait(timeout=10)
+            return
         except subprocess.TimeoutExpired:
-            for sig in (signal.SIGTERM, signal.SIGKILL):
-                try:
-                    os.killpg(process.pid, sig)
-                except ProcessLookupError:
-                    break
-                try:
-                    process.wait(timeout=10)
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
-            return "timed_out", 124
+            continue
+
+
+def run_game(exe: Path, cwd: Path, env: dict, run_dir: Path, timeout: int) -> tuple[str, int | None]:
+    """Start the game in its own process group; on timeout stop the whole group.
+
+    The game gets its own session, so a terminal Ctrl+C reaches only the
+    launcher. The launcher then stops the game and still writes the manifest
+    and exports, recording the run as "interrupted"."""
+    def interrupt(signum, frame):
+        raise Interrupted()
+
+    previous = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        with (run_dir / "run.stdout.log").open("wb") as out, (run_dir / "run.stderr.log").open("wb") as err:
+            process = subprocess.Popen([str(exe)], cwd=cwd, env=env, stdout=out, stderr=err,
+                                       start_new_session=True)
+            try:
+                code = process.wait(timeout=timeout or None)
+            except subprocess.TimeoutExpired:
+                stop_group(process)
+                return "timed_out", 124
+            except Interrupted:
+                stop_group(process)
+                return "interrupted", 130
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
     if code == 0:
         return "exited", 0
     # A negative return code is the signal that ended the process.
@@ -308,6 +331,8 @@ def main(argv: list[str] | None = None) -> int:
                                         str(run_dir / "failure.json")], "failure.log")
     archive = shutil.make_archive(str(logs_dir / f"qpr2-clean-v1-results-{run_id}"), "zip", run_dir)
     print(f"Run ended with status {status} (exit code {code}). Results: {archive}")
+    if status == "interrupted":
+        return 130
     return 0 if status == "exited" else (code if isinstance(code, int) and 0 < code < 256 else 1)
 
 

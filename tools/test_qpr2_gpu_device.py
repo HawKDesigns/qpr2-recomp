@@ -150,7 +150,9 @@ static ID3D11ComputeShader shader;
 static IDXGIDevice dxgi;
 static IDXGIAdapter adapter;
 static int failed_device,failed_compile,corrupt_shader,report_compile_fail,report_corrupt;
-static ID3D11ComputeShader report_shader,clear_shader,bridge_shader;
+static ID3D11ComputeShader report_shader,clear_shader,bridge_shader,depth_handoff_shader,render_scale_shader;
+static unsigned render_scale_dispatches[4];static unsigned render_scale_depth_copies;
+static unsigned depth_handoff_dispatches;static int depth_handoff_corrupt;
 static int bridge_compile_fail,bridge_create_fail,bridge_corrupt,bridge_map_fail;
 static unsigned bridge_dispatches;
 static int clear_compile_fail,clear_create_fail,clear_corrupt,clear_map_fail;
@@ -187,7 +189,7 @@ static HRESULT IDXGIAdapter_GetDesc(IDXGIAdapter*a,DXGI_ADAPTER_DESC*d){(void)a;
 static void IDXGIAdapter_Release(IDXGIAdapter*a){(void)a;}
 static void IDXGIDevice_Release(IDXGIDevice*a){(void)a;}
 static HRESULT D3DCompile(const void*s,size_t n,const char*a,void*b,void*c,const char*d,const char*e,unsigned f,unsigned h,ID3DBlob**out,ID3DBlob**error){
- (void)b;(void)c;(void)h;assert(n>20000 || (!strcmp(a,"qpr2_gpu_texcopy") && n>200) || (!strcmp(a,"qpr2_report_reset") && n>200) || (!strcmp(a,"qpr2_gpu_clear") && n>200) || (!strcmp(a,"qpr2_gpu_coverage") && n>2000));
+ (void)b;(void)c;(void)h;assert(n>20000 || (!strcmp(a,"qpr2_gpu_texcopy") && n>200) || (!strcmp(a,"qpr2_report_reset") && n>200) || (!strcmp(a,"qpr2_gpu_clear") && n>200) || (!strcmp(a,"qpr2_depth_handoff") && n>200) || (!strcmp(a,"qpr2_render_scale") && n>200) || (!strcmp(a,"qpr2_gpu_coverage") && n>2000));
  assert((!strcmp(d,"main") && !strcmp(e,"cs_5_0")) ||
         (!strcmp(d,"vertex_main") && !strcmp(e,"vs_5_0")) ||
         (!strcmp(d,"pixel_main") && !strcmp(e,"ps_5_0")));
@@ -207,8 +209,8 @@ static HRESULT D3DCompile(const void*s,size_t n,const char*a,void*b,void*c,const
 static void*ID3D10Blob_GetBufferPointer(ID3DBlob*b){return (void*)b->data;}
 static size_t ID3D10Blob_GetBufferSize(ID3DBlob*b){return b->bytes;}
 static void ID3D10Blob_Release(ID3DBlob*b){if(b->owned)free((void*)b->data);free(b);}
-static HRESULT ID3D11Device_CreateComputeShader(ID3D11Device*d,const void*p,size_t n,void*a,ID3D11ComputeShader**out){(void)d;(void)a;assert(n>0);int clear=n>20 && !memcmp(p,"/* Ordered native",17);int handoff=n>24 && !memcmp(p,"/* GPU-resident ARGB",19);if(handoff && bridge_create_fail)return -1;if(clear && clear_create_fail)return -1;*out=handoff?&bridge_shader:clear?&clear_shader:n<1000?&report_shader:&shader;return 0;}
-static void ID3D11ComputeShader_Release(ID3D11ComputeShader*s){assert(s==&shader || s==&report_shader || s==&clear_shader || s==&bridge_shader);}
+static HRESULT ID3D11Device_CreateComputeShader(ID3D11Device*d,const void*p,size_t n,void*a,ID3D11ComputeShader**out){(void)d;(void)a;assert(n>0);int clear=n>20 && !memcmp(p,"/* Ordered native",17);if(n>20 && !memcmp(p,"/* Depth handoff",16)){*out=&depth_handoff_shader;return 0;}if(n>20 && !memcmp(p,"/* Render scale",15)){*out=&render_scale_shader;return 0;}int handoff=n>24 && !memcmp(p,"/* GPU-resident ARGB",19);if(handoff && bridge_create_fail)return -1;if(clear && clear_create_fail)return -1;*out=handoff?&bridge_shader:clear?&clear_shader:n<1000?&report_shader:&shader;return 0;}
+static void ID3D11ComputeShader_Release(ID3D11ComputeShader*s){assert(s==&shader || s==&report_shader || s==&clear_shader || s==&bridge_shader || s==&depth_handoff_shader || s==&render_scale_shader);}
 
 static HRESULT ID3D11Device_CheckFeatureSupport(ID3D11Device*d,unsigned f,void*data,unsigned n){(void)d;assert(f==D3D11_FEATURE_D3D11_OPTIONS2 && n==sizeof(D3D11_FEATURE_DATA_D3D11_OPTIONS2));((D3D11_FEATURE_DATA_D3D11_OPTIONS2*)data)->ROVsSupported=native_supported;((D3D11_FEATURE_DATA_D3D11_OPTIONS2*)data)->ConservativeRasterizationTier=coverage_tier;return 0;}
 static HRESULT ID3D11Device_CreateVertexShader(ID3D11Device*d,const void*p,size_t n,void*a,ID3D11VertexShader**out){(void)d;(void)a;assert(n>0);const char marker[]="/* Hardware creates";int coverage=n>=sizeof marker-1 && !memcmp(p,marker,sizeof marker-1);if(native_create_fail || (coverage && coverage_create_fail))return -1;*out=coverage?&coverage_vertex_shader:&vertex_shader;return 0;}
@@ -291,14 +293,15 @@ static void ID3D11DeviceContext_CopySubresourceRegion(ID3D11DeviceContext*c,ID3D
  for(unsigned i=0;i<4;i++)assert(!bound_uav[i] || (bound_uav[i]->buffer!=src && bound_uav[i]->buffer!=dst));
  memcpy(dst->data+x,src->data+box->left,box->right-box->left);
 }
+static unsigned mock_nowait_maps;
 static HRESULT ID3D11DeviceContext_Map(ID3D11DeviceContext*c,ID3D11Resource*b,unsigned sub,unsigned mode,unsigned flags,D3D11_MAPPED_SUBRESOURCE*out){
- (void)c;if(fail_next_map){fail_next_map=0;return -1;}assert(!sub && mode==D3D11_MAP_READ && !flags && b->desc.Usage==D3D11_USAGE_STAGING && !b->mapped);b->mapped=1;out->pData=b->data;return 0;
+ (void)c;if(fail_next_map){fail_next_map=0;return -1;}assert(!sub && mode==D3D11_MAP_READ && (!flags || flags==0x100000L) && b->desc.Usage==D3D11_USAGE_STAGING && !b->mapped);if(flags)++mock_nowait_maps;b->mapped=1;out->pData=b->data;return 0;
 }
 static void ID3D11DeviceContext_Unmap(ID3D11DeviceContext*c,ID3D11Resource*b,unsigned sub){(void)c;assert(!sub && b->mapped);b->mapped=0;}
 static unsigned context_flushes;
 static void ID3D11DeviceContext_Flush(ID3D11DeviceContext*c){(void)c;++context_flushes;}
 static HRESULT ID3D11Device_GetDeviceRemovedReason(ID3D11Device*d){(void)d;return 0;}
-static void ID3D11DeviceContext_CSSetShader(ID3D11DeviceContext*c,ID3D11ComputeShader*s,void*p,unsigned n){(void)c;assert((s==&shader || s==&report_shader || s==&clear_shader || s==&bridge_shader) && !p && !n);bound_compute=s;}
+static void ID3D11DeviceContext_CSSetShader(ID3D11DeviceContext*c,ID3D11ComputeShader*s,void*p,unsigned n){(void)c;assert((s==&shader || s==&report_shader || s==&clear_shader || s==&bridge_shader || s==&depth_handoff_shader || s==&render_scale_shader) && !p && !n);bound_compute=s;}
 static void ID3D11DeviceContext_CSSetShaderResources(ID3D11DeviceContext*c,unsigned start,unsigned n,ID3D11ShaderResourceView*const*v){(void)c;assert(!start && n==5);memcpy(bound_srv,v,sizeof bound_srv);}
 static void ID3D11DeviceContext_CSSetUnorderedAccessViews(ID3D11DeviceContext*c,unsigned start,unsigned n,ID3D11UnorderedAccessView*const*v,const unsigned*counts){(void)c;assert(!start && n==3 && !counts);memcpy(bound_uav,v,3*sizeof(*v));}
 static void ID3D11DeviceContext_Dispatch(ID3D11DeviceContext*,unsigned,unsigned,unsigned);
@@ -356,7 +359,7 @@ fixture=r'''
 #undef gpu_rc_literal
 #undef NV_GPU_LITERAL_CLASS
 static void ID3D11DeviceContext_Dispatch(ID3D11DeviceContext*ctx,unsigned n,unsigned y,unsigned z){
- (void)ctx;assert(y==1 && z==1);
+ (void)ctx;assert(z==1 && (y==1 || bound_compute==&clear_shader));
  if(bound_compute==&bridge_shader){
   ++bridge_dispatches;assert(bound_srv[0] && bound_srv[1] && bound_uav[0] && !bound_uav[1] && !bound_uav[2]);
   for(unsigned i=2;i<5;i++)assert(!bound_srv[i]);
@@ -367,12 +370,78 @@ static void ID3D11DeviceContext_Dispatch(ID3D11DeviceContext*ctx,unsigned n,unsi
   if(bridge_corrupt)dst[0]^=0xFF00;if(bridge_map_fail)fail_next_map=1;
   return;
  }
+ if(bound_compute==&depth_handoff_shader){
+  ++depth_handoff_dispatches;assert(bound_srv[0] && bound_srv[1] && bound_uav[0] && !bound_uav[1] && !bound_uav[2]);
+  uint32_t*p=(uint32_t*)bound_srv[0]->buffer->data;const GpuSurface*src=(const GpuSurface*)bound_srv[1]->buffer->data;
+  GpuSurface*surface=(GpuSurface*)bound_uav[0]->buffer->data;
+  assert(bound_srv[0]->buffer->desc.ByteWidth==16 && bound_srv[1]->buffer->desc.StructureByteStride==8 && bound_uav[0]->buffer->desc.StructureByteStride==8);
+  unsigned pitch=p[3]?p[3]:p[0];
+  assert(n==(p[0]*p[1]+63)/64 && ((size_t)(p[1]-1)*pitch+p[0])*8<=bound_uav[0]->buffer->desc.ByteWidth);
+  for(unsigned y=0;y<p[1];y++)for(unsigned x=0;x<p[0];x++){
+   assert(((size_t)y*p[2]+x+1)*8<=bound_srv[1]->buffer->desc.ByteWidth);
+   surface[y*pitch+x].depth_bits=src[y*p[2]+x].depth_bits;
+  }
+  if(depth_handoff_corrupt)surface[0].depth_bits^=1;
+  return;
+ }
+ if(bound_compute==&render_scale_shader){
+  /* nv_gpu_scaled_source, lane for lane. */
+  assert(bound_srv[0] && bound_srv[0]->buffer->desc.ByteWidth==32 && !bound_srv[4]);
+  const uint32_t*p=(const uint32_t*)bound_srv[0]->buffer->data;
+  unsigned mode=p[0],width=p[1],height=p[2],scale=p[3],flags=p[4],high=width*scale;
+  unsigned dpitch=p[5]?p[5]:high;
+  assert(mode<4 && width && height && (size_t)width*height<=640u*480u && scale>=2 && scale<=5);++render_scale_dispatches[mode];
+  size_t samples=(size_t)high*height*scale;
+  if(mode==1){
+   assert(bound_uav[0] && bound_uav[1] && !bound_uav[2] && !bound_srv[1] && !bound_srv[2] && !bound_srv[3]);
+   assert(n==(width*height+255)/256 && bound_uav[0]->buffer->desc.ByteWidth==samples*8 && bound_uav[1]->buffer->desc.ByteWidth==width*height*8);
+   const GpuSurface*surface=(const GpuSurface*)bound_uav[0]->buffer->data;GpuSurface*native=(GpuSurface*)bound_uav[1]->buffer->data;
+   for(unsigned y=0;y<height;y++)for(unsigned x=0;x<width;x++)native[y*width+x]=surface[(size_t)(y*scale+scale/2)*high+x*scale+scale/2];
+   return;
+  }
+  assert(n==(samples+255)/256);
+  if(mode==3){
+   /* Depth of a width x height region from color_source (pitch p[5]) into surface (pitch p[6]). */
+   assert(bound_uav[0] && !bound_uav[1] && !bound_uav[2] && bound_srv[2] && !bound_srv[1] && !bound_srv[3] && p[5] && p[6]);
+   const GpuSurface*source=(const GpuSurface*)bound_srv[2]->buffer->data;GpuSurface*surface=(GpuSurface*)bound_uav[0]->buffer->data;
+   for(size_t i=0;i<samples;i++){size_t mx=i%high,my=i/high;
+    assert((my*p[5]+mx+1)*8<=bound_srv[2]->buffer->desc.ByteWidth && (my*p[6]+mx+1)*8<=bound_uav[0]->buffer->desc.ByteWidth);
+    surface[my*p[6]+mx].depth_bits=source[my*p[5]+mx].depth_bits;}
+   ++render_scale_depth_copies;
+   return;
+  }
+  if(mode==2){
+   assert(!bound_uav[0] && !bound_uav[1] && bound_uav[2] && bound_srv[2] && !bound_srv[1] && !bound_srv[3]);
+   assert(bound_srv[2]->buffer->desc.ByteWidth==samples*8 && bound_uav[2]->buffer->desc.ByteWidth==samples*4);
+   const GpuSurface*source=(const GpuSurface*)bound_srv[2]->buffer->data;uint32_t*colors=(uint32_t*)bound_uav[2]->buffer->data;
+   for(size_t i=0;i<samples;i++)colors[i]=source[i].color;
+   return;
+  }
+  assert(bound_uav[0] && !bound_uav[1] && !bound_uav[2] && bound_srv[1]);
+  assert(!(flags&1)==!bound_srv[2] && !(flags&2)==!bound_srv[3]);
+  assert(bound_srv[1]->buffer->desc.ByteWidth>=width*height*8 && bound_uav[0]->buffer->desc.ByteWidth==samples*8);
+  const GpuSurface*base=(const GpuSurface*)bound_srv[1]->buffer->data;GpuSurface*surface=(GpuSurface*)bound_uav[0]->buffer->data;
+  const GpuSurface*color=bound_srv[2]?(const GpuSurface*)bound_srv[2]->buffer->data:NULL;
+  const GpuSurface*depth=bound_srv[3]?(const GpuSurface*)bound_srv[3]->buffer->data:NULL;
+  for(size_t i=0;i<samples;i++){
+   unsigned gx=(unsigned)(i%high)/scale,gy=(unsigned)(i/high)/scale;
+   GpuSurface value=base[gy*width+gx];size_t center=(size_t)(gy*scale+scale/2)*high+gx*scale+scale/2;
+   if(color && color[center].color==value.color)value.color=color[i].color;
+   size_t dcenter=(size_t)(gy*scale+scale/2)*dpitch+gx*scale+scale/2,dat=(i/high)*dpitch+i%high;
+   if(depth)assert((dat+1)*8<=bound_srv[3]->buffer->desc.ByteWidth);
+   if(depth && depth[dcenter].depth_bits==value.depth_bits)value.depth_bits=depth[dat].depth_bits;
+   surface[i]=value;
+  }
+  return;
+ }
  if(bound_compute==&clear_shader){
   ++clear_dispatches;assert(bound_srv[0] && bound_uav[0] && !bound_uav[1] && !bound_uav[2]);
   for(unsigned i=1;i<5;i++)assert(!bound_srv[i]);
   uint32_t*p=(uint32_t*)bound_srv[0]->buffer->data;GpuSurface*surface=(GpuSurface*)bound_uav[0]->buffer->data;
   assert(bound_srv[0]->buffer->desc.ByteWidth==36 && bound_uav[0]->buffer->desc.StructureByteStride==8);
-  assert(n==(unsigned)(((p[4]-p[2])*(p[5]-p[3])+63)/64));
+  /* Linear grid: up to 65535 groups wide, then 65535 x N (gpu_dispatch_linear). */
+  unsigned clear_groups=(unsigned)(((p[4]-p[2])*(p[5]-p[3])+63)/64);
+  assert(clear_groups<=65535u?(n==clear_groups && y==1):(n==65535u && (uint64_t)n*(y-1)<clear_groups && (uint64_t)n*y>=clear_groups));
   for(unsigned row=p[3];row<p[5];row++)for(unsigned x=p[2];x<p[4];x++){
    GpuSurface*v=surface+row*p[0]+x;if(p[6]&1)v->color=p[7];if(p[6]&2)v->depth_bits=p[8];
   }
@@ -445,8 +514,10 @@ static void mock_native_draw(ID3D11DeviceContext*ctx,unsigned vertices,unsigned 
  else assert(bound_raster && bound_raster->texture->desc.Width==(unsigned)native_view.Width && bound_raster->texture->desc.Height==(unsigned)native_view.Height);
  if(g.scaled.active){
   unsigned scale=g.scaled.active,width=state->width*scale;
-  assert(bound_pixel==g.scaled.shader && native_view.Width==width && native_view.Height==state->height*scale);
-  assert(native_view.TopLeftX==(scale==2?0.5f:0.0f));
+  int scaled_program=bound_pixel==g.scaled.shader || bound_pixel==g.scaled.simple_shader;
+  for(unsigned i=0;i<NV_GPU_LITERAL_CLASSES;i++)scaled_program|=bound_pixel==g.scaled.literal_shader[i];
+  assert(scaled_program && native_view.Width==width && native_view.Height==state->height*scale);
+  assert(native_view.TopLeftX==(scale%2==0?0.5f:0.0f));
   for(unsigned primitive=first;primitive<first+n;primitive++){
    NvGpuTri t=tri[primitive];NvGpuState s=state[t.state_index];
    for(unsigned y=(unsigned)t.miny*scale;y<(unsigned)t.maxy*scale;y++){
@@ -556,6 +627,7 @@ static void mock_native_draw(ID3D11DeviceContext*ctx,unsigned vertices,unsigned 
 static void ID3D11DeviceContext_Draw(ID3D11DeviceContext*ctx,unsigned count,unsigned first){assert(!first);mock_native_draw(ctx,count,0);}
 static void ID3D11DeviceContext_DrawIndexed(ID3D11DeviceContext*ctx,unsigned count,unsigned first,int base){assert(bound_indices && !base && first+count<=bound_indices->desc.ByteWidth/4);const uint32_t*ids=(const uint32_t*)bound_indices->data;for(unsigned i=0;i<count;i++)assert(ids[first+i]==first+i);mock_native_draw(ctx,count,ids[first]);}
 static int decode(void*raw,uint32_t face,uint32_t x,uint32_t y,uint32_t*value){(void)face;*value=((uint32_t*)raw)[y*16+x];return 1;}
+static int decode640(void*raw,uint32_t face,uint32_t x,uint32_t y,uint32_t*value){(void)face;*value=((uint32_t*)raw)[y*640+x];return 1;}
 static NvGpuTri triangle(int width){
  NvGpuTri t={0};t.v[1].pos[0]=width;t.v[2].pos[1]=width;t.area=(float)(width*width);t.inv_area=1/t.area;
  t.maxx=t.maxy=width;
@@ -686,8 +758,11 @@ int main(int argc,char**argv){
   assert(large && large[(size_t)(16*scale-1)*high_width+16*scale-1]==0xFF113355);
   size_t unaffected=(size_t)20*scale*high_width+20*scale;
   GpuScaledSnapshot *saved=gpu_scaled_find(frame);
-  assert(saved);
-  saved->pixels[unaffected].color=0xFF998877; /* A subpixel outside native coverage. */
+  assert(saved && saved->gpu.buffer && !saved->cpu_owner);
+  assert(render_scale_dispatches[0] && render_scale_dispatches[1] && render_scale_dispatches[2]);
+  GpuSurface *mirror=gpu_scaled_cpu_pixels(saved);
+  assert(mirror && saved->cpu_owner && mirror==saved->pixels);
+  mirror[unaffected].color=0xFF998877; /* A subpixel outside native coverage. */
   NvGpuState software=s;
   software.height=200; /* Same backbuffer, narrower clip than the hardware draw. */
   NvGpuScaledCpuDraw draw=nv_gpu_scaled_cpu_draw(&software,(uint8_t*)frame,z,width,software.height);
@@ -697,8 +772,9 @@ int main(int argc,char**argv){
   large=nv_gpu_scaled_present((const uint8_t*)frame,frame,s.pitch,4,&scale);
   assert(large && large[0]==0xFF778899 && large[unaffected]==0xFF998877);
   assert(nv_gpu_draw(&s,&t,1,(uint8_t*)frame,z,width,source)==1 && !g.scaled.reused);
-  assert(g.scaled.upload[0].color==0xFF778899 && g.scaled.upload[0].depth_bits==0x3f800000);
-  assert(g.scaled.upload[unaffected].color==0xFF998877 && nv_gpu_sync(&count)==1);
+  const GpuSurface *seeded=(const GpuSurface*)g.surface.buffer->data;
+  assert(seeded[0].color==0xFF778899 && seeded[0].depth_bits==0x3f800000 && !saved->cpu_owner);
+  assert(seeded[unaffected].color==0xFF998877 && nv_gpu_sync(&count)==1);
   assert(nv_gpu_draw(&software,&t,1,(uint8_t*)frame,z,width,source)==1 && g.scaled.active==scale);
   assert(g.target.height==height && g.queued_state[0].height==height);
   assert(nv_gpu_clear_color(&software,(uint8_t*)frame,1,1,2,2,0xFFBBCCDD)==1);
@@ -716,8 +792,116 @@ int main(int argc,char**argv){
   nv_gpu_scaled_cpu_write(frame,pixels*4);
   assert(!nv_gpu_scaled_present((const uint8_t*)frame,frame,s.pitch,4,&scale));
   assert(g.scaled.software_batches==2 && g.scaled.native_frames==2 && g.scaled.scaled_frames==5);
-  free(frame);free(z);
   puts("PASS: scaled raster startup, clipped views, mixed software/GPU samples, native publication and layout invalidation");
+  /* Queued scaled versions. A target switch queues the guest samples and
+   * keeps the finer ones as that version's snapshot; switching back resumes
+   * from it with nothing published; the pipelined flip extracts the frame's
+   * colors so the later present only maps them. */
+  assert(g.readback_queue && g.bridge.enabled && g.resume.enabled && g.flip_pipeline.enabled && g.scaled.queue_enabled);
+  uint32_t *other=calloc(256*256,4);float *other_z=malloc(256*256*sizeof *other_z);
+  assert(other && other_z);for(unsigned i=0;i<256*256;i++)other_z[i]=100;
+  NvGpuState side=s;side.width=side.height=256;side.pitch=256*4;
+  for(size_t i=0;i<pixels;i++){frame[i]=0;z[i]=100;}
+  assert(nv_gpu_draw(&s,&t,1,(uint8_t*)frame,z,width,source)==1 && g.scaled.active==scale);
+  unsigned queued=g.scaled.queued,resumes=g.scaled.resumes,pending=g.pending_count;
+  assert(nv_gpu_draw(&side,&t,1,(uint8_t*)other,other_z,256,source)==1 && !g.scaled.active);
+  assert(g.scaled.queued==queued+1 && g.pending_count==pending+1 && !frame[0]);
+  saved=gpu_scaled_find(frame);
+  assert(saved && saved->serial && saved->serial==g.pending[g.pending_count-1].serial && !saved->cpu_owner);
+  assert(g.pending[g.pending_count-1].snapshot.bytes==pixels*8);
+  /* Mark one subpixel the guest image cannot express: only a resume from
+   * the scaled snapshot (not a seed from guest memory) keeps it. */
+  size_t marked=(size_t)(30*scale)*high_width+30*scale;
+  ((GpuSurface*)saved->gpu.buffer->data)[marked].color=0xFF424242;
+  assert(nv_gpu_draw(&s,&t,1,(uint8_t*)frame,z,width,source)==1);
+  assert(g.scaled.resumes==resumes+1 && g.scaled.active==scale && g.resume.active && !frame[0]);
+  assert(((const GpuSurface*)g.surface.buffer->data)[marked].color==0xFF424242);
+  unsigned prepared=g.scaled.prepared,extracts=g.scaled.extracts;
+  assert(nv_gpu_flip_queue(&count)==1 && !g.active && g.scaled.prepared==prepared+1 && g.scaled.extracts==extracts+1);
+  assert(nv_gpu_sync(&count)==1 && !g.pending_count && frame[width+1]);
+  large=nv_gpu_scaled_present((const uint8_t*)frame,frame,s.pitch,4,&scale);
+  assert(large && g.scaled.extracts==extracts+1 && large[marked]==0xFF424242);
+  assert(large[(size_t)nv2a_native_sample(1,scale)*high_width+nv2a_native_sample(1,scale)]==frame[width+1]);
+  /* A draw sampling the scaled target it renders into takes the queued
+   * guest-sized version through the texture bridge and resumes the target
+   * (November 24, 3x: the full synchronization this replaces was 1.6 s of
+   * waits in 5 s of the countdown). */
+  assert(nv_gpu_draw(&s,&t,1,(uint8_t*)frame,z,width,source)==1 && g.scaled.active==scale);
+  NvGpuState sampling=s;NvGpuTri st=t;NvGpuTextureSource fs[4]={{0}};
+  sampling.tex[0].valid=1;sampling.tex[0].width=640;sampling.tex[0].height=480;sampling.tex[0].format=0x12;
+  sampling.tex[0].addr_u=sampling.tex[0].addr_v=3;st.textured=1;
+  fs[0].raw=(const uint8_t*)frame;fs[0].bytes=pixels*4;fs[0].opaque=frame;fs[0].decode=decode640;fs[0].gpu_argb_layout=1;
+  uint64_t snapshots=g.completion.feedback_snapshots,fallbacks=g.completion.feedback_fallbacks;
+  uint64_t readbacks=g.readbacks;resumes=g.scaled.resumes;
+  assert(nv_gpu_draw(&sampling,&st,1,(uint8_t*)frame,z,width,fs)==1);
+  assert(g.completion.feedback_snapshots==snapshots+1 && g.completion.feedback_fallbacks==fallbacks);
+  assert(g.readbacks==readbacks && g.scaled.resumes==resumes+1 && g.scaled.active==scale && g.bound[0]->gpu_serial);
+  assert(nv_gpu_sync(&count)==1 && frame[width+1]);
+  {
+   /* Render-to-texture at scale: a 128x128 swizzled target drawn into the
+    * top-left of the frame's depth (QPR2's HUD arrow and menu models). It
+    * is drawn at scale, seeded from the frame's finer depth samples through
+    * their wider pitch, published at guest size in its swizzled layout, and
+    * its depth is copied back into the frame's snapshot. */
+   const unsigned rw=128;uint32_t *rtt=calloc(rw*rw,4);assert(rtt);
+   NvGpuState tex=s;tex.width=tex.height=rw;tex.pitch=rw*4;tex.format=0x07070228u;
+   GpuScaledSnapshot *fsnap=gpu_scaled_find(frame);
+   assert(fsnap && fsnap->depth_valid && fsnap->width==width && fsnap->height==height && fsnap->depth==z);
+   size_t probe_high=(size_t)(100*scale)*high_width+100*scale,probe_rtt=(size_t)(100*scale)*rw*scale+100*scale;
+   ((GpuSurface*)fsnap->gpu.buffer->data)[probe_high].depth_bits=0x42c80001u; /* finer than the guest's 100 */
+   NvGpuTri rt=t;for(unsigned i=0;i<3;i++)rt.v[i].pos[2]=5;
+   unsigned before_copies=render_scale_depth_copies;
+   assert(nv_gpu_draw(&tex,&rt,1,(uint8_t*)rtt,z,width,source)==1);
+   assert(g.scaled.active==scale && g.target.width==rw && g.surface.bytes==(unsigned)(rw*rw*scale*scale*8u));
+   assert(g.scaled.down.bytes==rw*rw*8u);
+   assert(((const GpuSurface*)g.surface.buffer->data)[probe_rtt].depth_bits==0x42c80001u);
+   assert(nv_gpu_sync(&count)==1);
+   assert(rtt[gpu_color_at(&tex,1,1)/4]==0xFFFFFFFF && !rtt[gpu_color_at(&tex,100,100)/4]);
+   assert(z[1*width+1]==5 && z[100*width+100]==100);
+   GpuScaledSnapshot *rsnap=gpu_scaled_find(rtt);
+   assert(rsnap && rsnap->width==rw && rsnap->height==rw && rsnap->color_valid && rsnap->depth_valid);
+   assert(fsnap->depth_valid && render_scale_depth_copies>before_copies);
+   size_t inside_high=(size_t)(2*scale)*high_width+2*scale;
+   assert(((const GpuSurface*)fsnap->gpu.buffer->data)[inside_high].depth_bits==0x40a00000u);
+   /* Back to the frame: its depth source is its own (larger) snapshot. */
+   assert(gpu_scaled_depth_source(z,width,width,height)==fsnap);
+   assert(gpu_scaled_depth_source(z,width,rw,rw)==rsnap);
+   /* Presentation never takes a render-to-texture snapshot. */
+   assert(!nv_gpu_scaled_present((const uint8_t*)rtt,rtt,tex.pitch,4,&scale));
+   /* Queued: the pass, then the frame sampling it through the texture
+    * bridge; the pass's version carries a scaled snapshot of the same serial
+    * (what the hardware texture units sample), and rebinding the pass
+    * resumes it from that snapshot. */
+   float *rz=malloc(rw*rw*sizeof *rz);assert(rz);for(unsigned i=0;i<rw*rw;i++)rz[i]=100;
+   assert(nv_gpu_draw(&tex,&rt,1,(uint8_t*)rtt,rz,rw,source)==1 && g.scaled.active==scale);
+   unsigned rq=g.scaled.queued,rr=g.scaled.resumes;
+   NvGpuState sample=s;NvGpuTri smp=t;NvGpuTextureSource ts[4]={{0}};
+   sample.tex[0].valid=1;sample.tex[0].width=rw;sample.tex[0].height=rw;sample.tex[0].format=0x06;sample.tex[0].normalized=1;
+   sample.tex[0].addr_u=sample.tex[0].addr_v=3;smp.textured=1;
+   ts[0].raw=(const uint8_t*)rtt;ts[0].bytes=rw*rw*4;ts[0].opaque=rtt;ts[0].decode=decode;ts[0].gpu_argb_layout=2;
+   assert(nv_gpu_draw(&sample,&smp,1,(uint8_t*)frame,z,width,ts)==1 && g.scaled.active==scale && g.target.width==width);
+   assert(g.scaled.queued==rq+1);
+   rsnap=gpu_scaled_find(rtt);
+   assert(rsnap && rsnap->serial && g.bound[0] && g.bound[0]->gpu_serial==rsnap->serial && g.bound[0]->address==(const uint8_t*)rtt);
+   assert(nv_gpu_draw(&tex,&rt,1,(uint8_t*)rtt,rz,rw,source)==1 && g.scaled.active==scale && g.scaled.resumes==rr+1);
+   assert(nv_gpu_sync(&count)==1);
+   /* A whole-surface clear through a linear view of the swizzled pass is
+    * the clear of the pass as drawn: same target, GPU clear, no switch. */
+   assert(nv_gpu_draw(&tex,&rt,1,(uint8_t*)rtt,rz,rw,source)==1 && g.scaled.active==scale);
+   NvGpuState view=tex;view.format=0x07070128u;view.pitch=rw*4;
+   NvGpuState partial=view;
+   assert(!nv_gpu_clear_layout(&partial,(uint8_t*)rtt,0,0,rw,rw-1) && partial.format==0x07070128u);
+   assert(nv_gpu_clear_layout(&view,(uint8_t*)rtt,0,0,rw,rw) && view.format==tex.format);
+   unsigned queued_before=g.scaled.queued;
+   assert(nv_gpu_clear_color(&view,(uint8_t*)rtt,0,0,rw,rw,0xFF102030)==1 && g.scaled.queued==queued_before);
+   assert(nv_gpu_sync(&count)==1 && rtt[gpu_color_at(&tex,100,100)/4]==0xFF102030);
+   free(rtt);free(rz);
+   puts("PASS: render-to-texture targets draw at scale, seed from a wider shared depth, publish swizzled guest samples and keep the frame's depth in step");
+  }
+  free(other);free(other_z);free(frame);free(z);
+  printf("scaled programs: specialized=%llu generic=%llu\n",(unsigned long long)g.scaled.specialized_draws,(unsigned long long)g.scaled.generic_draws);
+  assert(!g.scaled.simple_shader || g.scaled.specialized_draws);
+  puts("PASS: scaled targets queue guest samples, resume finer samples and pipeline the flip present; scaled feedback stays queued");
   return 0;
  }
  if(quiet_mode){
@@ -1112,7 +1296,7 @@ with tempfile.TemporaryDirectory(prefix='qpr2-gpu-device-') as d:
     mode_count=0
     import sys
     modes=[[],['device'],['compile'],['shader'],['async'],['thread'],['native'],['native-array'],['native-bad'],['native-order'],['native-math'],['native-compile'],['native-create'],['native-target'],['native-simple-compile'],['native-simple-create'],['native-simple-bad'],['native-simple-large-bad'],['native-simple-readback'],['native-simple-disabled'],['native-early-off'],['native-early-default'],['native-early-compile'],['native-early-simple-compile'],['simple-compile'],['simple-bad'],['legacy-111'],['legacy-11'],['fixed-compile'],['fixed-bad'],['fixed-disabled'],['report-compile'],['report-bad'],['report-disabled'],['coverage'],['coverage-array'],['coverage-tier1'],['coverage-tier2'],['coverage-unsupported'],['coverage-query'],['coverage-state'],['coverage-compile'],['coverage-create'],['coverage-bad'],['coverage-thin-bad'],['coverage-disabled'],['coverage-general'],['native-batch-bad'],['native-batch-disabled'],['coverage-batch-bad'],['native-index-fail'],['coverage-index-fail'],['native-clear-compile'],['native-clear-create'],['native-clear-bad'],['native-clear-disabled'],['native-clear-readback'],['native-uav-disabled'],['native-uav-bad'],['native-uav-readback'],['native-pool-disabled'],['native-disjoint-disabled'],['native-quiet'],['quiet-compute'],['native-quiet-zpass-bad'],['native-restored-defaults']]
-    modes += [['native-scale-2'], ['native-scale-3']]
+    modes += [['native-scale-2'], ['native-scale-3'], ['native-scale-4'], ['native-scale-5']]
     if len(sys.argv)>1:modes=[m for m in modes if (m[0] if m else 'compute') in sys.argv[1:]]
     assert modes
     for mode in modes:

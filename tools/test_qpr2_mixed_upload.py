@@ -78,9 +78,10 @@ main=main.replace(needle,''' assert(raw.mixed_upload.batches==32 && raw.mixed_up
  nv_gpu_report();assert(!raw.mixed_upload.batches && !raw.mixed_upload.runs && !raw.mixed_upload.writes && !raw.mixed_upload.cpu_bytes && !raw.mixed_upload.padding_bytes && raw.mixed_upload.ms==0);assert(''',1)
 with tempfile.TemporaryDirectory(prefix='qpr2-mixed-upload-') as folder:
  p=Path(folder);(p/'logs').mkdir()
+ import qpr2_synthetic_vsh;qpr2_synthetic_vsh.write_header(p)  # known programs without game files
  for name in ['windows.h','d3d11.h','d3d11_3.h','d3dcompiler.h','dxgi.h']:(p/name).write_text('/* strict API above */\n')
  (p/'fixture.c').write_text(api+'ptrdiff_t xbox_GetMemoryOffset(void){return 0;}\n#include "'+str(k/'nv2a_gpu_raster.c')+'"\n'+fixture+main)
- subprocess.run(['gcc','-std=gnu11','-O1','-ffp-contract=off','-fsanitize=undefined,float-cast-overflow','-fno-sanitize-recover=all','-Werror=implicit-function-declaration','-Werror=incompatible-pointer-types','-I'+str(p),'-I'+str(root/'tools'),'-I'+str(k),str(p/'fixture.c'),str(k/'nv2a_vsh_interp.c'),str(k/'nv2a_gpu_tiles.c'),'-pthread','-lm','-o',str(p/'fixture')],check=True)
+ subprocess.run(['gcc','-std=gnu11','-O1','-ffp-contract=off','-fsanitize=undefined,float-cast-overflow','-fno-sanitize-recover=all','-Werror=implicit-function-declaration','-Werror=incompatible-pointer-types','-I'+str(p),'-I'+str(root/'tools'),'-I'+str(k),'-I'+str(root/'third_party/xboxrecomp/src'),str(p/'fixture.c'),str(k/'nv2a_vsh_interp.c'),str(k/'nv2a_gpu_tiles.c'),'-pthread','-lm','-o',str(p/'fixture')],check=True)
  for mode in ['stream','unmerged','legacy','no-cache','draw-fail','vertex-jobs-fail','prepare-jobs-fail','fallback-fail']:
   print('RUN mixed upload '+mode,flush=True);subprocess.run([str(p/'fixture'),mode],check=True,cwd=p,timeout=120)
  print('PASS: all eight mixed-upload modes; exact final pixels/depth/counts, bounded extra bytes and accepted-work failures')

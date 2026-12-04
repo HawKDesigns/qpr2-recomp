@@ -120,6 +120,32 @@ static void check_routes(void){
  if(voice_hrtf_enabled())assert(meter.unequal_frames && meter.difference_energy>0 && output[0][0]>0 && output[0][1]==0);
  else assert(!meter.unequal_frames && !meter.difference_energy);
  finish_voice(d);
+ /* QPR2's HRTF submixes: 6, 8 (left front/back), 7, 9 (right front/back).
+  * Each ear must reach the speaker bins of its own side. */
+ setup_voice(d,0,0);for(int i=0;i<4;i++)d->vp.hrtf_submix[i]=(uint8_t)(i==0?6:i==1?8:i==2?7:9);
+ ((int16_t*)(g_apu_ram_ptr+0x20000))[0]=16000;
+ mcpx_apu_vp_write(d,NV1BA0_PIO_SET_CURRENT_HRTF_ENTRY,0,4);
+ mcpx_apu_vp_write(d,NV1BA0_PIO_SET_HRIR,0x00000040,4);
+ mcpx_apu_vp_write(d,NV1BA0_PIO_SET_HRIR+4,0x40000000,4);
+ mcpx_apu_vp_write(d,NV1BA0_PIO_SET_VOICE_TAR_HRTF,0,4);
+ voice_set_mask(d,0,NV_PAVS_VOICE_TAR_VOLB,~0u,~0u);
+ voice_set_mask(d,0,NV_PAVS_VOICE_TAR_VOLA,NV_PAVS_VOICE_TAR_VOLA_VOLUME0,0);
+ voice_set_mask(d,0,NV_PAVS_VOICE_TAR_VOLA,NV_PAVS_VOICE_TAR_VOLA_VOLUME1,0);
+ voice_set_mask(d,0,NV_PAVS_VOICE_TAR_VOLB,NV_PAVS_VOICE_TAR_VOLB_VOLUME2,0);
+ voice_set_mask(d,0,NV_PAVS_VOICE_TAR_VOLB,NV_PAVS_VOICE_TAR_VOLB_VOLUME3,0);
+ memset(bins,0,sizeof bins);voice_process(d,bins,monitor,0,1);
+ if(voice_hrtf_enabled() && apu_ear_routing()){
+  /* Left ear: tap 0, present at sample 0. Right ear: tap 3. */
+  assert(bins[6][0]!=0 && bins[8][0]!=0 && bins[7][0]==0 && bins[9][0]==0);
+  assert(bins[7][3]!=0 && bins[9][3]!=0);
+  mcpx_apu_dsp_frame(d,bins);
+  assert(d->monitor.mix_buf[0][0]!=0 && d->monitor.mix_buf[0][1]==0 && d->monitor.mix_buf[3][1]!=0);
+  memset(d->monitor.mix_buf,0,sizeof d->monitor.mix_buf);
+ }else if(voice_hrtf_enabled()){
+  /* Previous routing: the right ear went to bin 8, a left-side bin. */
+  assert(bins[6][0]!=0 && bins[8][0]==0 && bins[8][3]!=0);
+ }
+ finish_voice(d);
  /* Missing, null and invalid targets keep the established unfiltered route. */
  for(unsigned mode=0;mode<3;mode++){
   setup_voice(d,0,0);((int16_t*)(g_apu_ram_ptr+0x20000))[0]=16000;

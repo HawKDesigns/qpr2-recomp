@@ -105,6 +105,72 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(functions[5]["detection_method"],
                              "verified_build_split")
 
+    def test_table_entries_overlap_their_owner_and_fill_gaps(self):
+        digest = next(iter(pipeline.KNOWN_TABLE_ENTRIES))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "functions.json"
+            owner = {"start": "0x0012E390", "end": "0x0012E438", "size": 0xA8, "section": ".text",
+                     "detection_method": "call_target"}
+            # 0x0012EA08 sits in the gap between these two.
+            before = {"start": "0x0012E9FC", "end": "0x0012EA01", "size": 5, "section": ".text"}
+            after = {"start": "0x0012EA0A", "end": "0x0012EA0F", "size": 5, "section": ".text"}
+            # One entry is already a start: it must be left alone.
+            already = {"start": "0x000CC58C", "end": "0x000CC5A0", "size": 0x14, "section": ".text"}
+            wide = {"start": "0x000C0000", "end": "0x00140000", "size": 0x80000, "section": ".text"}
+            path.write_text(json.dumps([wide, already, owner, before, after]), encoding="utf-8")
+            added = pipeline.apply_known_table_entries(path, digest)
+            self.assertEqual(added, len(pipeline.KNOWN_TABLE_ENTRIES[digest]) - 1)
+            rows = {item["start"]: item for item in json.loads(path.read_text(encoding="utf-8"))}
+            # Inside a function: runs to the end of the smallest containing range,
+            # and the owner keeps its full range.
+            self.assertEqual(rows["0x0012E3A9"]["end"], "0x0012E438")
+            self.assertEqual(rows["0x0012E390"]["end"], "0x0012E438")
+            self.assertEqual(rows["0x0012E3A9"]["detection_method"], "verified_table_entry")
+            # The wide range contains the gap address too, but the smallest owner
+            # wins only when the address is strictly inside it.
+            self.assertEqual(rows["0x0012EA08"]["end"], "0x00140000")
+            self.assertEqual(rows["0x000CC58C"], already)
+            # A second application adds nothing.
+            self.assertEqual(pipeline.apply_known_table_entries(path, digest), 0)
+
+    def test_table_entry_in_a_gap_runs_to_the_next_start(self):
+        digest = next(iter(pipeline.KNOWN_TABLE_ENTRIES))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "functions.json"
+            functions = [{"start": f"0x{a:08X}", "end": f"0x{a + 1:08X}", "size": 1, "section": ".text"}
+                         for a in pipeline.KNOWN_TABLE_ENTRIES[digest] if a != 0x0012EA08]
+            functions += [{"start": "0x0012E9FC", "end": "0x0012EA01", "size": 5, "section": ".text"},
+                          {"start": "0x0012EA0A", "end": "0x0012EA0F", "size": 5, "section": ".text"}]
+            path.write_text(json.dumps(functions), encoding="utf-8")
+            self.assertEqual(pipeline.apply_known_table_entries(path, digest), 1)
+            rows = {item["start"]: item for item in json.loads(path.read_text(encoding="utf-8"))}
+            self.assertEqual(rows["0x0012EA08"]["end"], "0x0012EA0A")
+
+    def test_table_entries_are_hash_locked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "functions.json"
+            original = [{"start": "0x0012E390", "end": "0x0012E438", "size": 0xA8, "section": ".text"}]
+            path.write_text(json.dumps(original), encoding="utf-8")
+            self.assertEqual(pipeline.apply_known_table_entries(path, "different"), 0)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), original)
+
+    def test_lift_check_requires_entries_in_dispatch_and_no_stubs(self):
+        digest = next(iter(pipeline.KNOWN_TABLE_ENTRIES))
+        entries = pipeline.KNOWN_TABLE_ENTRIES[digest]
+        with tempfile.TemporaryDirectory() as directory:
+            generated = Path(directory)
+            table = "".join(f"    {{ 0x{a:08X}u, (recomp_func_t)sub_{a:08X} }},\n" for a in entries)
+            (generated / "recomp_dispatch.c").write_text(table, encoding="utf-8")
+            pipeline.check_table_entries_dispatched(generated, digest)
+            (generated / "recomp_stubs_unresolved.c").write_text(
+                "void sub_0012E420(void) { RECOMP_STUB_HIT(0x0012E420u); g_esp += 4; }\n", encoding="utf-8")
+            with self.assertRaisesRegex(pipeline.PipelineError, "0x0012E420"):
+                pipeline.check_table_entries_dispatched(generated, digest)
+            (generated / "recomp_stubs_unresolved.c").unlink()
+            (generated / "recomp_dispatch.c").write_text(table.replace("0x0012EA08u", "0x0012EA09u"), encoding="utf-8")
+            with self.assertRaisesRegex(pipeline.PipelineError, "0x0012EA08"):
+                pipeline.check_table_entries_dispatched(generated, digest)
+
     def test_function_split_is_not_applied_to_another_build(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "functions.json"
@@ -250,7 +316,8 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(
                 pipeline.apply_known_runtime_patches(generated, digest), 3)
             patched = path.read_text(encoding="utf-8")
-            self.assertIn("MEM32(ebx) = 0;", patched)
+            self.assertIn("MEM32(ebx) = eax;", patched)
+            self.assertIn("mcpx_apu_dsp_doorbell((volatile uint32_t *)XBOX_PTR(ebx));", patched)
             patched_xpp = xpp_path.read_text(encoding="utf-8")
             self.assertNotIn("RECOMP_UNIMPL", patched_xpp)
             self.assertIn("QPR2 XPP interrupt guard", patched_xpp)

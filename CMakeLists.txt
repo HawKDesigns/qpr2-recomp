@@ -43,6 +43,22 @@ if(NOT RECOMP_GEN_SOURCES)
         "and run: py -3 tools/qpr2_pipeline.py all")
 endif()
 
+# The recompiled audio DSP program, lifted from a captured DSP state by
+# tools/qpr2_dsp_programs.py; until a capture exists the GP stays a
+# pass-through (src/qpr2_dsp_none.c).
+file(GLOB QPR2_DSP_SOURCES CONFIGURE_DEPENDS
+    "${QPR2_GENERATED_ROOT}/generated/qpr2_dsp_programs.c")
+if(QPR2_DSP_SOURCES)
+    set_source_files_properties(${QPR2_DSP_SOURCES} PROPERTIES
+        INCLUDE_DIRECTORIES "${XBOXRECOMP_DIR}/src/apu")
+    if(MSVC)
+        # Lifted DSP code: one label per program word, unused locals.
+        set_source_files_properties(${QPR2_DSP_SOURCES} PROPERTIES COMPILE_OPTIONS "/wd4102;/wd4189;/wd4505")
+    endif()
+else()
+    set(QPR2_DSP_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/qpr2_dsp_none.c")
+endif()
+
 if(NOT EXISTS "${QPR2_GENERATED_ROOT}/generated/qpr2_build_config.h")
     message(FATAL_ERROR
         "QPR2 build metadata is missing. Run: py -3 tools/qpr2_pipeline.py analyze")
@@ -57,6 +73,13 @@ if(NOT WIN32)
 endif()
 
 # XboxRecomp embeds GPU shaders at build time from the local sources.
+if(MSVC)
+    # Debug information for the runtime libraries too, so the PDB that the
+    # Release link already writes names their functions for the
+    # RECOMP_CPU_SAMPLE profiler. /Zi does not change generated code.
+    string(APPEND CMAKE_C_FLAGS_RELEASE " /Zi")
+    string(APPEND CMAKE_CXX_FLAGS_RELEASE " /Zi")
+endif()
 add_subdirectory("${XBOXRECOMP_DIR}" "${CMAKE_BINARY_DIR}/xboxrecomp")
 
 
@@ -84,6 +107,7 @@ add_executable(${PROJECT_NAME} WIN32
     src/qpr2_input_config.c
     src/qpr2_display.c
     ${RECOMP_GEN_SOURCES}
+    ${QPR2_DSP_SOURCES}
 )
 
 target_link_libraries(${PROJECT_NAME} PRIVATE xboxrecomp)

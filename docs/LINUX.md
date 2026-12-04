@@ -19,11 +19,31 @@ the Windows renderer**. Run manifests from this build carry
 | SDL window path, guest on its own thread (SDL dummy video driver) | Pass |
 | Frame trace recorder and exporter | Pass |
 | `[THREAD-CPU]` report | Pass |
-| Lift of the retail XBE, boot to menus, race | **Not tested.** No game files were available where this port was written |
+| Lift of the retail XBE on Linux | Pass: 8,923 of 8,933 functions translated, 0 failed; the other 10 are the reviewed manual overrides. All 29 verified table entry points dispatched |
+| Real build from the lifted code | Pass (GCC 13, `Release`) |
+| Boot and native XMV intro (AKA/Acclaim, Climax, ATV2 FMV) | Pass |
+| Press Start, profile load from the save, main menu | Pass |
+| Rider Select and ATV Select 3D menus | Pass, models and tyres drawn |
+| Dunes: Lagoon track select, preview camera, countdown with the full grid and HUD | Pass |
+| Driving: throttle, jump, trick scoring, crash into the wall, ragdoll and reset fade | Pass |
+| Results screen and clean exit after a race | Not yet reached |
+| Launcher interrupted with SIGTERM | Game stopped, run finalised as `interrupted` (exit 130) with exports |
+| Crash report format | The POSIX handler prints the same `[CRASH] access violation: read/write at host=... fault=...` line as Windows, which `qpr2_debug_metadata.py failure` parses |
+| Audio output | Not checked (headless runs use SDL's dummy audio driver) |
 
-The untested row is the one that matters for a real run. Expect bring-up work
-there: the 70 recovered callbacks and the lifted code have only ever executed
-on Windows.
+First checked on November 14 from frame dumps of headless runs, driven with
+`RECOMP_PAD_LIVE` and `tools/qpr2_drive.py`, and repeated on November 19 on
+this tree (renderer revision 1706) from title screen to driving. That is a
+visual check of one route, not a regression suite.
+
+On the 2-core machine used, the software rasteriser ran the menus at about
+3 FPS and the race at 1–2 FPS, with the FIFO executor using ~98% of a core.
+Those numbers say nothing about the Windows renderer.
+
+A fixed `RECOMP_PAD_SCRIPT` timeline recorded on one build lost the track
+selection press on a faster build: the press landed while the screen was
+still settling. For anything past the main menu, drive with
+`RECOMP_PAD_LIVE` and look at the frames, or leave generous gaps.
 
 ## Build and run
 
@@ -52,6 +72,14 @@ Differences from Windows:
 - Audio goes through SDL2. Controllers go through SDL game controllers.
 - F1, F4–F7 and F10 phase marks work in the SDL window. F3 excludes a pause
   interval. F2 overlay and F8 capture are Windows features.
+
+## Driving a run without a controller
+
+`RECOMP_PAD_LIVE=<file>` makes the runtime read button presses appended to a
+file while the game runs, and `RECOMP_FB_DUMP=<prefix>` dumps a frame at each
+periodic report. `tools/qpr2_drive.py` wraps both: `press` appends checked
+button specs, `sheet` tiles the newest dumps into one image. Its docstring has
+the route from the title screen to the Dunes1 countdown.
 
 ## Checks that need no game files
 

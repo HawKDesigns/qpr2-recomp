@@ -63,7 +63,9 @@ fixture=fixture.replace(needle,needle+r'''
 needle='assert(nv_gpu_sync(&count)==1);\n  for(unsigned d=0;d<2;d++)';assert needle in fixture
 fixture=fixture.replace(needle,r'''
   int deferred=g.deferred_readback.enabled && g.bridge.enabled;
-  assert(deferred_required_copies==(deferred?2u-g.pending_count:0u));
+  /* A drain starts every queued version's transfer, drained or not. */
+  unsigned still_deferred=0;for(unsigned q=0;q<g.pending_count;q++)still_deferred+=g.pending[q].surface_copy_pending!=0;
+  assert(deferred_required_copies==(deferred?2u-still_deferred:0u));
   assert(eager_queued_copies==(deferred?0u:2u));
   unsigned required=0,avoided=0;
   for(unsigned q=0;q<g.pending_count;q++)if(g.pending[q].surface_copy_pending){

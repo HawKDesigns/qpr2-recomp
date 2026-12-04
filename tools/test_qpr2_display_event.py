@@ -5,8 +5,7 @@ import subprocess,tempfile
 import test_qpr2_gpu_event as gpu
 root=gpu.root
 clock=gpu.between(gpu.mem,'#define XBOX_MAX_FRAME_COUNTERS','static void fence_mirrors_tick')
-display=gpu.between((root/'src/recomp/gen/recomp_0034.c').read_text(),
-    'void sub_001A00E0(void)\n{','/**\n * sub_001A0270')
+display=gpu.generated_function('sub_001A00E0','/**\n * sub_001A0270')
 shim=gpu.shim.replace('void xbox_Nv2aFrameCounterFlip(void) {}','').replace(
     'InterlockedExchange(&waiting,1);','__atomic_add_fetch(&waiting,1,__ATOMIC_SEQ_CST);')
 shim+=r'''

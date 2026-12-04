@@ -10,14 +10,15 @@ f=ns['ns'];api=ns['api']
 api=api.replace('static void ID3D11DeviceContext_CopyResource(', 'static int resume_corrupt,resume_map_fail;\nstatic int fixture_resume_testing(void);\nstatic void ID3D11DeviceContext_CopyResource(',1)
 # Corrupt only the restore operation, not the already-validated bridge/queue.
 old='memcpy(dst->data,src->data,src->desc.ByteWidth);'
-new=old+'if(fixture_resume_testing() && dst->desc.Usage==D3D11_USAGE_DEFAULT && dst->desc.BindFlags==D3D11_BIND_UNORDERED_ACCESS){if(resume_corrupt)dst->data[resume_corrupt==2?4:0]^=0x40;if(resume_map_fail)fail_next_map=1;}'
+new=old+'if(fixture_resume_testing() && dst->desc.Usage==D3D11_USAGE_DEFAULT && (dst->desc.BindFlags&D3D11_BIND_UNORDERED_ACCESS)){if(resume_corrupt)dst->data[resume_corrupt==2?4:0]^=0x40;if(resume_map_fail)fail_next_map=1;}'
 assert old in api;api=api.replace(old,new,1)
 # Isolate the baseline allocator so startup/runtime exhaustion is testable.
 helpers=ns['fixture'].split('int main(int argc,char **argv)')[0]
 fixture=r'''
 static int fail_resume_malloc;
 static void *resume_fixture_alloc(size_t bytes){
- if((fail_resume_malloc==1 && g.resume.testing && bytes==16*16*8) || (fail_resume_malloc==2 && bytes==24*24*8))return NULL;
+ /* Resume baselines are whole upload mirrors (1024x1024 texels). */
+ if((fail_resume_malloc==1 && g.resume.testing && bytes==1024u*1024u*4u) || (fail_resume_malloc==2 && bytes==1024u*1024u*4u))return NULL;
  return malloc(bytes);
 }
 static int fixture_resume_testing(void){return g.resume.testing;}
@@ -30,6 +31,7 @@ int main(int argc,char **argv){
  setenv("RECOMP_GPU_DIAGNOSTIC_COUNTERS",!strcmp(mode,"quiet")?"0":"1",1);
  if(!strcmp(mode,"disabled"))setenv("RECOMP_GPU_TARGET_RESUME","0",1);
  if(!strcmp(mode,"no-bridge"))setenv("RECOMP_GPU_TEXTURE_BRIDGE","0",1);
+ if(!strcmp(mode,"no-chain"))setenv("RECOMP_GPU_RESUME_CHAIN","0",1);
  fail_resume_malloc=!strcmp(mode,"allocation");
  resume_corrupt=!strcmp(mode,"color")?1:(!strcmp(mode,"depth")?2:0);resume_map_fail=!strcmp(mode,"map");
  native_supported=1;coverage_tier=!strcmp(mode,"rectangle")?0:3;
@@ -75,19 +77,30 @@ int main(int argc,char **argv){
  }
  reset_queue();tint(0xFF123456);draw_target(0);restored=g.resume.restores;
  assert(nv_gpu_draw(&queue_state,&queue_tri,1,ram+colors_at(1),queue_depths[0],16,empty_sources)==1);
- assert(g.resume.restores==restored && all_maps && !g.pending_count && nv_gpu_sync(&count)==1);
- puts("PASS: shifted aliases, changed layout/pitch, different depth and shared-depth writers retain normal dependency drains");
- /* A second outstanding version of one target is intentionally ambiguous. */
- begin_resume(0xFF536475);draw_target(0);assert(!all_maps);draw_target(2);restored=g.resume.restores;
- draw_target(0);assert(g.resume.restores==restored && all_maps && nv_gpu_sync(&count)==1);
- puts("PASS: multiple queued versions of the same target force ordered CPU publication");
+ /* A shared-depth writer is not resumed; its depth is handed off on the GPU
+  * (no publication) when the handoff is available, else drained. */
+ assert(g.resume.restores==restored && (g.handoff.enabled?(!all_maps && g.pending_count==1):(all_maps && !g.pending_count)) && nv_gpu_sync(&count)==1);
+ puts("PASS: shifted aliases, changed layout/pitch, different depth and shared-depth writers retain normal dependency drains (or the GPU depth handoff)");
+ /* Several queued versions of exactly one target are a chain: the newest
+  * holds all their pixels and resumes without a Map; RECOMP_GPU_RESUME_CHAIN=0
+  * keeps the older rule, ordered CPU publication. */
+ begin_resume(0xFF536475);tint(0xFF102030);draw_target(0);assert(!all_maps);draw_target(2);restored=g.resume.restores;
+ tint(0xFF405060);draw_target(0);
+ if(!strcmp(mode,"no-chain")){
+  assert(g.resume.restores==restored && all_maps && nv_gpu_sync(&count)==1 && MEM(colors_at(0))==0xFF405060);
+  puts("PASS: with RECOMP_GPU_RESUME_CHAIN=0, multiple queued versions of the same target force ordered CPU publication");
+ }else{
+  assert(g.resume.restores==restored+1 && !all_maps);
+  assert(nv_gpu_sync(&count)==1 && MEM(colors_at(0))==0xFF405060 && MEM(colors_at(2))==0xFF102030 && MEM(colors_at(1))==0xFF536475);
+  puts("PASS: multiple queued versions of the same target resume from the newest without a Map; final publication stays ordered");
+ }
  /* Active resumed writes must be visible to real CPU reads, even after an
   * unrelated dependency has already consumed the older queued version. */
  for(unsigned drained=0;drained<2;drained++){
   begin_resume(0x41800000);tint(0x42000000);for(unsigned v=0;v<3;v++)queue_tri.v[v].pos[2]=5;draw_target(0);assert(!all_maps);
   if(drained){consume_source(colors_at(1));assert(!g.pending_count && g.active);}
   s_gpu.attr[0].offset=colors_at(0);s_gpu.attr[0].type=2;s_gpu.attr[0].size=4;s_gpu.attr[0].stride=16;
-  float attr[4];fetch_attr(&s_gpu.attr[0],0,attr);assert(attr[0]==32 && !g.active && !g.pending_count && nv_gpu_sync(&count)==1);
+  float attr[4];fetch_attr(&s_gpu.attr[0],0,attr);assert(attr[0]==32 && !g.active && g.pending_count<=1 && nv_gpu_sync(&count)==1 && !g.pending_count);
  }
  puts("PASS: actual CPU vertex reads see latest resumed writes before/after older snapshots have drained");
  begin_resume(0xFF173859);tint(0xFF28496A);for(unsigned v=0;v<3;v++)queue_tri.v[v].pos[2]=5;draw_target(0);
@@ -124,7 +137,10 @@ int main(int argc,char **argv){
   * target versions publishable through the prior path. */
  reset_queue();uint32_t large[2][24*24]={{0}};float lz[2][24*24];for(unsigned d=0;d<2;d++)for(unsigned i=0;i<24*24;i++)lz[d][i]=100;
  NvGpuState ls=queue_state;ls.width=ls.height=24;ls.pitch=96;NvGpuTri lt=triangle(24);
- assert(nv_gpu_draw(&ls,&lt,1,(uint8_t*)large[0],lz[0],24,empty_sources)==1);fail_resume_malloc=2;
+ assert(nv_gpu_draw(&ls,&lt,1,(uint8_t*)large[0],lz[0],24,empty_sources)==1);
+ /* Queue slots keep their baselines once allocated: start from none. */
+ for(unsigned i=0;i<NV_GPU_PENDING_READBACKS;i++){free(g.pending[i].baseline_color);free(g.pending[i].baseline_depth);g.pending[i].baseline_color=NULL;g.pending[i].baseline_depth=NULL;}
+ fail_resume_malloc=2;
  assert(nv_gpu_draw(&ls,&lt,1,(uint8_t*)large[1],lz[1],24,empty_sources)==1 && !g.resume.enabled && !g.readback_failed);
  assert(nv_gpu_sync(&count)==1 && large[0][0]==0xFFFFFFFF && large[1][0]==0xFFFFFFFF);
  puts("PASS: runtime CPU baseline allocation failure preserves accepted GPU work through normal completion");
@@ -138,6 +154,6 @@ with tempfile.TemporaryDirectory(prefix='qpr2-target-resume-') as folder:
  code=api+'\nstatic void *resume_fixture_alloc(size_t);\n#define malloc resume_fixture_alloc\n'+f['shim']+f['fences']+f['reader']+f['wait_shim']+f['wait_body']+includes+'\n#undef malloc\n'+f['mock']+f['ack_shim']+ns['head']+helpers+fixture
  (tmp/'test.c').write_text(code);exe=tmp/'test'
  subprocess.run(['gcc','-std=gnu11','-O1','-fsanitize=undefined,float-cast-overflow','-fno-sanitize-recover=all','-Werror=implicit-function-declaration','-Werror=incompatible-pointer-types','-ffunction-sections','-fdata-sections','-I'+str(tmp),'-I'+str(root/'tools'),'-I'+str(k),'-I'+str(root/'third_party/xboxrecomp/src'),str(tmp/'test.c'),str(k/'nv2a_gpu_tiles.c'),str(k/'nv2a_vsh_interp.c'),str(k/'nv2a_combiner.c'),'-Wl,--gc-sections','-pthread','-lm','-o',str(exe)],check=True)
- for mode in ['default','quiet','rectangle','disabled','no-bridge','color','depth','allocation','map']:
+ for mode in ['default','quiet','rectangle','disabled','no-bridge','color','depth','allocation','map','no-chain']:
   print('RUN target resume '+mode,flush=True);cwd=tmp/mode;cwd.mkdir();subprocess.run([str(exe),mode],cwd=cwd,check=True,timeout=90)
- print('PASS: all 9 target resume modes passed')
+ print('PASS: all 10 target resume modes passed')

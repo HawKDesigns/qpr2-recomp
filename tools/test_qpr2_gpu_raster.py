@@ -75,6 +75,13 @@ void nv_gpu_scaled_cpu_write(const void*p,size_t n){(void)p;(void)n;}
 NvGpuScaledCpuDraw nv_gpu_scaled_cpu_draw(const NvGpuState*s,const uint8_t*c,float*d,unsigned stride,unsigned rows)
 {(void)s;(void)c;(void)d;(void)stride;(void)rows;return (NvGpuScaledCpuDraw){0};}
 int nv_gpu_sync_report(NvGpuCount *count){(void)count;return 0;}
+void *nv_gpu_scaled_present_gpu(const uint8_t*p,const uint32_t*n,unsigned pitch,unsigned bpp,unsigned*scale){(void)p;(void)n;(void)pitch;(void)bpp;(void)scale;return NULL;}
+void nv_gpu_scaled_present_gpu_failed(void){}
+int nv_gpu_report_issue(NvGpuCount *known,unsigned *slot){memset(known,0,sizeof *known);(void)slot;return 0;}
+int nv_gpu_report_read(unsigned slot,int wait,NvGpuCount *count){(void)slot;(void)wait;memset(count,0,sizeof *count);return -1;}
+int nv_gpu_flip_queue(NvGpuCount *count){(void)count;return 0;}
+uint64_t nv_gpu_target_binds(unsigned w,unsigned h){(void)w;(void)h;return 0;}
+void nv_gpu_fill_floats(float *d,size_t n,float v){for(size_t k=0;k<n;k++)d[k]=v;}
 int nv_gpu_sync_completion(NvGpuCount *count){(void)count;return 0;}
 int nv_gpu_submit(void){return 1;}
 int nv_gpu_has_pending_work(void){return mock_active;}

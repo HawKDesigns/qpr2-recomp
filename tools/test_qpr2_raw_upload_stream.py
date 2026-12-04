@@ -119,10 +119,11 @@ int main(int argc,char **argv){
 '''
 with tempfile.TemporaryDirectory(prefix='qpr2-raw-upload-stream-') as folder:
     p=Path(folder);(p/'logs').mkdir()
+    import qpr2_synthetic_vsh;qpr2_synthetic_vsh.write_header(p)  # known programs without game files
     for name in ['windows.h','d3d11.h','d3d11_3.h','d3dcompiler.h','dxgi.h']:(p/name).write_text('/* strict API above */\n')
     (p/'fixture.c').write_text(api+'ptrdiff_t xbox_GetMemoryOffset(void){return 0;}\n#include "'+str(k/'nv2a_gpu_raster.c')+'"\n'+fixture+main)
     subprocess.run(['gcc','-std=gnu11','-O1','-ffp-contract=off','-fsanitize=undefined,float-cast-overflow','-fno-sanitize-recover=all',
-        '-Werror=implicit-function-declaration','-Werror=incompatible-pointer-types','-I'+str(p),'-I'+str(root/'tools'),'-I'+str(k),
+        '-Werror=implicit-function-declaration','-Werror=incompatible-pointer-types','-I'+str(p),'-I'+str(root/'tools'),'-I'+str(k),'-I'+str(root/'third_party/xboxrecomp/src'),
         str(p/'fixture.c'),str(k/'nv2a_vsh_interp.c'),str(k/'nv2a_gpu_tiles.c'),'-pthread','-lm','-o',str(p/'fixture')],check=True)
     for mode in ['stream','no-cache','legacy','draw-fail','vertex-jobs-fail','prepare-jobs-fail','fallback-fail']:
         subprocess.run([str(p/'fixture'),mode],check=True,cwd=p,timeout=120)

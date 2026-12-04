@@ -16,7 +16,7 @@ fixture = fixture[:fixture.index('int main(int argc,char **argv)')] + r'''
 static int scaled_software_main(unsigned scale){
  setenv("RECOMP_GPU_RASTER","1",1);setenv("RECOMP_GPU_ASYNC","0",1);
  setenv("RECOMP_RASTER_THREADS","1",1);
- setenv("RECOMP_RENDER_SCALE",scale==2?"2":"3",1);
+ char scale_value[2]={(char)('0'+scale),0};setenv("RECOMP_RENDER_SCALE",scale_value,1);
  native_supported=1;coverage_tier=3;
  assert(nv_gpu_available() && g.scaled.scale==scale);
  setup(1);
@@ -31,7 +31,9 @@ static int scaled_software_main(unsigned scale){
  assert(nv_gpu_draw(&state,&background,1,address,depth,NV_ZBUF_W,sources)==1);
  gpu_finish();
  GpuScaledSnapshot *saved=gpu_scaled_find(address);
- assert(saved && saved->color_valid && saved->depth_valid);
+ assert(saved && saved->color_valid && saved->depth_valid && saved->gpu.buffer);
+ /* The snapshot is on the GPU; its CPU copy is what software draws use. */
+ assert(gpu_scaled_cpu_pixels(saved)==saved->pixels && saved->cpu_owner);
  unsigned width=640*scale,center=scale/2;
  size_t neighbor=scale;
  for(unsigned y=0;y<scale;y++)for(unsigned x=0;x<scale;x++)
@@ -47,7 +49,7 @@ static int scaled_software_main(unsigned scale){
  float a[2]={0,0},b[2]={1.1f,0},c[2]={0,1.1f};
  raster_triangle(a,b,c,0x00000040,NULL);
  assert(frame[0]==0xFF1122FF && !s_scaled_cpu.scale);
- assert(snapshot_presented_frame(s_gpu.color_offset,s_gpu.pitch,4) && s_completed_scale==scale);
+ assert(snapshot_presented_frame(s_gpu.color_offset,s_gpu.pitch,4,1) && s_completed_scale==scale);
  assert(s_completed_scaled[0]==0xFFAACC80 && s_completed_scaled[neighbor]==0xFF345678);
  assert(saved->pixels[0].depth_bits==0x42c80000);
 
@@ -66,7 +68,7 @@ static int scaled_software_main(unsigned scale){
  xf_flush_jobs();s_xf_batch_active=0;
  assert(depth[0]==10 && saved->pixels[0].depth_bits==0x41200000 && !s_scaled_cpu.scale);
  assert(saved->pixels[neighbor].depth_bits==0x42c80000);
- assert(snapshot_presented_frame(s_gpu.color_offset,s_gpu.pitch,4) && s_completed_scale==scale);
+ assert(snapshot_presented_frame(s_gpu.color_offset,s_gpu.pitch,4,1) && s_completed_scale==scale);
  assert(s_completed_scaled[0]==0xFFAACC80 && s_completed_scaled[neighbor]==0xFF345678);
  printf("PASS: %ux software particle blending and depth-only batches preserve scaled presentation\n",scale);
  return 0;
@@ -129,11 +131,69 @@ static int async_main(void){
  puts("PASS: a failed forced marker Map still cannot release a guest fence");
  return 0;
 }
+/* RECOMP_GPU_REPORT_ASYNC: GET_REPORT copies the counters with no wait; the
+ * executor writes the report when they arrive, with the same value as the
+ * synchronous report, before any later completion and in report order. */
+static void run_stream(void){
+ for(unsigned i=0;i<used;i+=2)nv2a_pb_exec_method(0,stream[i]&0x1FFC,stream[i+1]);
+ used=0;
+}
+static uint32_t report_run(int async){
+ char value[2]={async?'1':'0',0};setenv("RECOMP_GPU_REPORT_ASYNC",value,1);s_report_async=-1;
+ g.report_async.enabled=async;
+ setup(1);MEM(0x80072008)=MEM(0x80072018)=0xFFFFFFFF;MEM(0x8007200C)=MEM(0x8007201C)=0xFFFFFFFF;
+ uint64_t issued=g.report_async.issued;
+ nv2a_pb_exec_fifo_begin();
+ method(0x17C8,0);draw();method(0x17D0,0x72000);run_stream();
+ if(async)/* Issued, not yet written: the slot still reads incomplete. */
+  assert(g.report_async.issued==issued+1 && s_async_count==1 && MEM(0x8007200C)==0xFFFFFFFF);
+ /* A second report of the same count includes the first's pixels. */
+ s_gpu.depth_func=0x207;draw();run_stream();method(0x17D0,0x72010);run_stream();
+ /* Issuing it polled the first, whose copy (on this mock) is complete. */
+ if(async)assert(g.report_async.issued==issued+2 && s_async_count==1 && !MEM(0x8007200C) && MEM(0x8007201C)==0xFFFFFFFF);
+ nv2a_pb_exec_fifo_end();
+ /* The slice end reads counters that are ready. */
+ assert(!s_async_count && !MEM(0x8007200C) && !MEM(0x8007201C));
+ uint32_t first=MEM(0x80072008),second=MEM(0x80072018);
+ assert(first && second==2*first);
+ gpu_finish_named("fixture-cleanup");
+ return first;
+}
+static int report_async_main(void){
+ setenv("RECOMP_GPU_RASTER","1",1);setenv("RECOMP_GPU_ASYNC","0",1);
+ setenv("RECOMP_GPU_DIAGNOSTIC_COUNTERS","0",1);
+ native_supported=1;coverage_tier=3;assert(nv_gpu_available() && g.native && g.report_only_enabled);
+ MEM(0x130000)=0x110000;assert(!xbox_Nv2aCommandFence(0x130000,0x30,8,32));
+ uint32_t sync=report_run(0),async=report_run(1);
+ assert(sync==async && g.report_async.read_ready>=2);
+ puts("PASS: asynchronous visibility reports write the synchronous counts later, in order, accumulating within a count");
+ /* A completion released after an outstanding report writes the report
+  * first; the idle FIFO waits for a report that is 2 ms old. */
+ setup(1);nv2a_pb_exec_fifo_begin();nv2a_pb_exec_method(0,0x17C8,0);draw();
+ run_stream();
+ MEM(0x8007200C)=0xFFFFFFFF;nv2a_pb_exec_method(0,0x17D0,0x72000);assert(s_async_count==1);
+ nv2a_pb_exec_method(0,0x1D70,77);nv2a_pb_exec_fifo_end();
+ assert(MEM(0x80070000)==77 && !s_async_count && !MEM(0x8007200C) && MEM(0x80072008)==async);
+ setup(1);nv2a_pb_exec_fifo_begin();nv2a_pb_exec_method(0,0x17C8,0);draw();
+ run_stream();
+ MEM(0x8007200C)=0xFFFFFFFF;nv2a_pb_exec_method(0,0x17D0,0x72000);assert(s_async_count==1);
+ nv2a_pb_exec_fifo_end();assert(!s_async_count);
+ /* Again, with the slice-end poll seeing nothing ready. */
+ nv2a_pb_exec_fifo_begin();draw();run_stream();MEM(0x8007200C)=0xFFFFFFFF;
+ nv2a_pb_exec_method(0,0x17D0,0x72000);assert(s_async_count==1);
+ s_fifo_scope=0;s_async_reports[s_async_head].issued_ms=render_wall_ms()-5;
+ nv2a_pb_exec_fifo_idle();
+ assert(!s_async_count && !MEM(0x8007200C) && g.report_async.read_waited>=1);
+ gpu_finish_named("fixture-cleanup");
+ puts("PASS: an outstanding report is written before a later fence and when the idle FIFO has waited 2 ms");
+ return 0;
+}
 int main(void){
  ram=mmap(NULL,0x84000000ull,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS|MAP_NORESERVE,-1,0);
  assert(ram!=MAP_FAILED);g_memory_offset=(ptrdiff_t)ram;
  if(getenv("FIXTURE_SCALE"))return scaled_software_main((unsigned)atoi(getenv("FIXTURE_SCALE")));
  if(getenv("FIXTURE_ASYNC"))return async_main();
+ if(getenv("FIXTURE_REPORT"))return report_async_main();
  assert(!getenv("RECOMP_GPU_COMPLETION_ASYNC"));
  setenv("RECOMP_GPU_RASTER","1",1);setenv("RECOMP_GPU_ASYNC","0",1);
  setenv("RECOMP_GPU_COMPLETION_TOKEN","1",1);
@@ -234,5 +294,6 @@ with tempfile.TemporaryDirectory(prefix='qpr2-completion-token-') as folder:
     baseline = {key: value for key, value in os.environ.items() if not key.startswith('RECOMP_')}
     subprocess.run([str(exe)],cwd=temp,check=True,timeout=90,env=baseline)
     subprocess.run([str(exe)],cwd=temp,check=True,timeout=90,env=dict(baseline, FIXTURE_ASYNC='1'))
-    for scale in ('2','3'):
+    subprocess.run([str(exe)],cwd=temp,check=True,timeout=90,env=dict(baseline, FIXTURE_REPORT='1'))
+    for scale in ('2','3','4'):
         subprocess.run([str(exe)],cwd=temp,check=True,timeout=90,env=dict(baseline, FIXTURE_SCALE=scale))

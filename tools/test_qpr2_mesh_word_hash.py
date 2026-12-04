@@ -74,12 +74,12 @@ int main(void){
 with tempfile.TemporaryDirectory(prefix='qpr2-mesh-word-hash-') as directory:
  p=Path(directory)
  (p/'pure.c').write_text(pure)
- subprocess.run(['gcc','-std=gnu11','-O2','-no-pie','-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(k),str(p/'pure.c'),'-o',str(p/'pure')],check=True)
+ subprocess.run(['gcc','-std=gnu11','-O2','-no-pie','-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(k),'-I'+str(r/'third_party/xboxrecomp/src'),str(p/'pure.c'),'-o',str(p/'pure')],check=True)
  env=dict(os.environ);env['ASAN_OPTIONS']='detect_leaks=0';subprocess.run([str(p/'pure')],env=env,check=True)
  for name in ['windows.h','d3d11.h','d3d11_3.h','d3dcompiler.h','dxgi.h']:(p/name).write_text('/* strict API */\n')
  (p/'nv2a_gpu_raster.c').write_bytes((k/'nv2a_gpu_raster.c').read_bytes());(p/'nv2a_gpu_geometry_impl.inc').write_text(impl)
  (p/'test.c').write_text(api+'ptrdiff_t xbox_GetMemoryOffset(void){return 0;}\n#define calloc union_test_calloc\n#include "nv2a_gpu_raster.c"\n#undef calloc\n'+ns['fixture']+helpers+main)
- subprocess.run(['gcc','-std=gnu11','-O2','-ffp-contract=off','-Werror=implicit-function-declaration','-Werror=incompatible-pointer-types','-I'+str(p),'-I'+str(r/'tools'),'-I'+str(k),str(p/'test.c'),str(k/'nv2a_vsh_interp.c'),str(k/'nv2a_gpu_tiles.c'),'-pthread','-lm','-o',str(p/'test')],check=True)
+ subprocess.run(['gcc','-std=gnu11','-O2','-ffp-contract=off','-Werror=implicit-function-declaration','-Werror=incompatible-pointer-types','-I'+str(p),'-I'+str(r/'tools'),'-I'+str(k),'-I'+str(r/'third_party/xboxrecomp/src'),str(p/'test.c'),str(k/'nv2a_vsh_interp.c'),str(k/'nv2a_gpu_tiles.c'),'-pthread','-lm','-o',str(p/'test')],check=True)
  for mode in ['merged','oldhash','legacy','collision']:
   print('RUN hash '+mode,flush=True);cwd=p/mode;cwd.mkdir();subprocess.run([str(p/'test'),mode],cwd=cwd,check=True,timeout=180)
 print('PASS: four hash/cache modes, forced complete-key collisions, independent pixels/depth/visibility and delayed publication')
